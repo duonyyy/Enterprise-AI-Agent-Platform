@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/execution-state.v1.schema.json",
+  "title": "ExecutionState",
+  "description": "Private sparse AgentRunState channel map for single_turn_v1. StateGraph updates are partial; trusted scope completeness is checked by execution adapters, not supplied by this payload. Entire state is encrypted in checkpoints.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tenant_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspace_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "agent_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "model_config_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "step_key": {
+      "const": "generate_answer"
+    },
+    "spec": {
+      "type": "object"
+    },
+    "inputs": {
+      "type": "object"
+    },
+    "settings": {
+      "type": "object"
+    },
+    "requested_provider": {
+      "type": "string"
+    },
+    "requested_model": {
+      "type": "string"
+    },
+    "system_prompt": {
+      "type": "string"
+    },
+    "user_message": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "pending",
+        "running",
+        "completed",
+        "failed"
+      ]
+    },
+    "error_code": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "error_message": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    },
+    "generation_output": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "enum": [
+            "answer",
+            "refusal"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finish_reason": {
+          "enum": [
+            "stop",
+            "refusal",
+            "length",
+            "tool_calls",
+            "error"
+          ]
+        },
+        "usage": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "outcome",
+        "text"
+      ]
+    },
+    "finalization_intent": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "success": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "enum": [
+            "answer",
+            "refusal"
+          ]
+        },
+        "output_ref": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "output_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "output_size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4194304
+        },
+        "error_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "error_message": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "success"
+      ]
+    }
+  }
+}

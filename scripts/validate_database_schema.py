@@ -26,12 +26,17 @@ EXPECTED_MIGRATIONS: Final[tuple[str, ...]] = (
     "0009_run_admission_receipt_columns.sql",
     "0010_run_queue_deadline_and_job_closure.sql",
     "0011_run_execution_authority_and_fences.sql",
+    "0012_fenced_graph_checkpoints.sql",
+    "0013_model_response_receipts_and_run_results.sql",
 )
 
 APPROVED_DELTA_TABLES: Final[frozenset[str]] = frozenset({"iam.workspace_invitations"})
 APPROVED_STEP04C_DELTA_TABLES: Final[frozenset[str]] = frozenset({"catalog.agent_publish_receipts"})
 APPROVED_STEP05B_DELTA_TABLES: Final[frozenset[str]] = frozenset(
     {"ops.workspace_budgets", "ops.model_reservations", "ops.model_attempts"}
+)
+APPROVED_STEP07B_DELTA_TABLES: Final[frozenset[str]] = frozenset(
+    {"runtime.graph_checkpoints", "runtime.graph_checkpoint_writes"}
 )
 
 # Pin the reviewed authored program, not its database effects. Whitespace and
@@ -56,6 +61,9 @@ REVIEWED_QUEUE_DEADLINE_FINGERPRINT: Final[str] = (
 )
 REVIEWED_EXECUTION_AUTHORITY_FINGERPRINT: Final[str] = (
     "8f2add001c854d27c33f5eb8afeb061bd6047c61908cf36ebdf90d9b212dadcd"
+)
+REVIEWED_CHECKPOINT_STORE_FINGERPRINT: Final[str] = (
+    "992c075daca28bd62f97de5f60f0558f18f3fca654fd22f199c8a6010b042e54"
 )
 DOLLAR_QUOTE_RE: Final[re.Pattern[str]] = re.compile(r"\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$")
 WORD_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z_0-9$]*|[0-9]+")
@@ -941,6 +949,19 @@ def validate_database_schema(migrations_dir: Path | None = None) -> list[str]:
             "0011_run_execution_authority_and_fences.sql differs from reviewed execution authority and fence guards"
         )
 
+    checkpoint_store_sql = (target_dir / "0012_fenced_graph_checkpoints.sql").read_text(
+        encoding="utf-8-sig"
+    )
+    errors.extend(_validate_fenced_graph_checkpoints_sql(checkpoint_store_sql))
+    receipt_sql = (target_dir / "0013_model_response_receipts_and_run_results.sql").read_text(
+        encoding="utf-8-sig"
+    )
+    receipt_executable, receipt_fingerprint = _sql_structure(receipt_sql)
+    if receipt_fingerprint != "d3eef73d7615063f9e3426bdab5d8cc33980b753d80efc4835abe9b330aa295b":
+        errors.append("0013 model receipt SQL differs from the pinned candidate")
+    if FORBIDDEN_DDL_IN_POLICY_MIGRATION_RE.search(receipt_executable):
+        errors.append("0013 must not create or drop domain tables")
+
     return errors
 
 
@@ -1131,6 +1152,76 @@ def _validate_model_budget_ledger_sql(sql: str) -> list[str]:
     return errors
 
 
+def _validate_fenced_graph_checkpoints_sql(sql: str) -> list[str]:
+    """Validate ADR-026 / 07-B durable graph checkpoint store migration."""
+    errors: list[str] = []
+    executable, fingerprint = _sql_structure(sql)
+    if fingerprint != REVIEWED_CHECKPOINT_STORE_FINGERPRINT:
+        errors.append(
+            "0012_fenced_graph_checkpoints.sql differs from reviewed checkpoint store guards"
+        )
+    created_tables = {
+        name.lower()
+        for name in re.findall(
+            r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)",
+            executable,
+            re.IGNORECASE,
+        )
+    }
+    if created_tables != APPROVED_STEP07B_DELTA_TABLES:
+        errors.append(
+            "0012_fenced_graph_checkpoints.sql must create only the approved ADR-026 tables "
+            f"{sorted(APPROVED_STEP07B_DELTA_TABLES)}, got {sorted(created_tables)}"
+        )
+    if "DROP TABLE" in executable.upper():
+        errors.append("0012_fenced_graph_checkpoints.sql must not contain DROP TABLE")
+
+    expected_total = (
+        len(CANONICAL_TABLES)
+        + len(APPROVED_DELTA_TABLES)
+        + len(APPROVED_STEP04C_DELTA_TABLES)
+        + len(APPROVED_STEP05B_DELTA_TABLES)
+        + len(APPROVED_STEP07B_DELTA_TABLES)
+    )
+    if expected_total != 63:
+        errors.append("Total domain tables after ADR-026 must equal 63")
+
+    for table in APPROVED_STEP07B_DELTA_TABLES:
+        if table not in set(ENABLE_RLS_RE.findall(executable)):
+            errors.append(
+                f"0012_fenced_graph_checkpoints.sql must ENABLE ROW LEVEL SECURITY on {table}"
+            )
+        if table not in set(FORCE_RLS_RE.findall(executable)):
+            errors.append(
+                f"0012_fenced_graph_checkpoints.sql must FORCE ROW LEVEL SECURITY on {table}"
+            )
+        policy_match = re.search(
+            rf"CREATE\s+POLICY\s+[a-z_0-9]+\s+ON\s+{re.escape(table)}\b(.*?);",
+            executable,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if policy_match is None:
+            errors.append(
+                f"0012_fenced_graph_checkpoints.sql must declare tenant_isolation on {table}"
+            )
+            continue
+
+    required_fragments = (
+        r"CONSTRAINT\s+pk_graph_checkpoints\s+PRIMARY\s+KEY\s*\(\s*tenant_id\s*,\s*workspace_id\s*,\s*run_id\s*,\s*checkpoint_id\s*\)",
+        r"CONSTRAINT\s+uq_graph_checkpoints_revision\s+UNIQUE\s*\(\s*tenant_id\s*,\s*workspace_id\s*,\s*run_id\s*,\s*revision\s*\)",
+        r"CONSTRAINT\s+pk_graph_checkpoint_writes\s+PRIMARY\s+KEY\s*\(\s*tenant_id\s*,\s*workspace_id\s*,\s*run_id\s*,\s*checkpoint_id\s*,\s*task_id\s*,\s*idx\s*\)",
+        r"CONSTRAINT\s+fk_runs_active_checkpoint",
+    )
+    for fragment in required_fragments:
+        if not re.search(fragment, executable, re.IGNORECASE | re.DOTALL):
+            errors.append(
+                "0012_fenced_graph_checkpoints.sql is missing a required checkpoint constraint invariant"
+            )
+            break
+
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for static database schema validation."""
     parser = argparse.ArgumentParser(
@@ -1151,8 +1242,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(
-        f"PASS static checks: {len(EXPECTED_MIGRATIONS)} ordered migrations, 7 schemas, 56 baseline + 5 deltas = 61 canonical tables, "
-        "recognized FK/UNIQUE declarations, 55 baseline + 5 deltas = 60 RLS declarations, "
+        f"PASS static checks: {len(EXPECTED_MIGRATIONS)} ordered migrations, 7 schemas, 56 baseline + 7 deltas = 63 canonical tables, "
+        "recognized FK/UNIQUE declarations, 55 baseline + 7 deltas = 62 RLS declarations, "
         "10 immutable trigger declarations + 1 document guard + 1 version sealing guard + 1 admission receipt guard, "
         "reviewed 0002 content fingerprint, reviewed 0003 content fingerprint, "
         "reviewed 0004 content fingerprint, reviewed 0006 content fingerprint, "
@@ -1184,6 +1275,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         "0011_run_execution_authority_and_fences.sql adds run execution authority, lease fencing, deadline and state owner guards (ADR-026 / 07-A)."
+    )
+    print(
+        "0012_fenced_graph_checkpoints.sql adds fenced graph checkpoints, writes, head CAS and quota guards (ADR-026 / 07-B)."
     )
     print(
         "NOT_RUN: actual PostgreSQL DDL execution, dynamic PL/pgSQL policy state, "

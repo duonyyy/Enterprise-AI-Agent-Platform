@@ -114,6 +114,7 @@ class JobWorker:
         heartbeat_interval_seconds: float = 5.0,
         workspace_concurrency_cap: int = 2,
         max_attempts: int = 3,
+        require_execution_authority: bool = False,
         engine: Engine | None = None,
         run_executor: RunExecutor | None = None,
         async_run_executor: AsyncRunExecutor | None = None,
@@ -128,6 +129,7 @@ class JobWorker:
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
         self.workspace_concurrency_cap = workspace_concurrency_cap
         self.max_attempts = max_attempts
+        self.require_execution_authority = require_execution_authority
         if lease_duration_seconds <= 0:
             raise ValueError("lease_duration_seconds must be positive")
         self._engine = engine or create_engine(database_url, pool_pre_ping=True)
@@ -144,20 +146,21 @@ class JobWorker:
         if run_consumer_enabled:
             # Composition boundary: import facade only, never Runtime internals or Control API
             from agent_runtime.execution_api import (
-                create_execution_state_owner,
-                create_sentinel_executor,
+                create_receipt_worker_executor,
                 validate_execution_configuration,
             )
 
             validate_execution_configuration()
-            state_owner = create_execution_state_owner()
-            async_executor = create_sentinel_executor(state_owner=state_owner)
+            async_executor = create_receipt_worker_executor(
+                os.environ.get("WORKER_TENANT_ID", ""), os.environ.get("WORKER_WORKSPACE_ID", "")
+            )
 
         return cls(
             database_url=os.environ.get("DATABASE_URL", ""),
             tenant_id=os.environ.get("WORKER_TENANT_ID", ""),
             workspace_id=os.environ.get("WORKER_WORKSPACE_ID", ""),
             async_run_executor=async_executor,
+            require_execution_authority=True,
         )
 
     @property
@@ -267,7 +270,7 @@ class JobWorker:
             )
 
             # 2. Workspace concurrency cap: max 2 active leased jobs in this workspace
-            active_val = connection.execute(
+            active_val: int = connection.execute(
                 text("""
                     SELECT COUNT(*)
                     FROM runtime.jobs
@@ -298,6 +301,11 @@ class JobWorker:
                           AND j.job_type = ANY(:claimable_types)
                           AND j.available_at <= clock_timestamp()
                           AND j.attempt < :max_attempts
+                          AND (
+                              NOT :require_authority OR j.job_type <> 'run'
+                              OR (r.execution_authority_ciphertext IS NOT NULL
+                                  AND r.input_ref IS NOT NULL AND j.payload_ref = r.input_ref)
+                          )
                           AND (
                               j.run_id IS NULL
                               OR (
@@ -332,6 +340,7 @@ class JobWorker:
                     "lease_token": lease_token,
                     "lease_seconds": self.lease_duration_seconds,
                     "max_attempts": self.max_attempts,
+                    "require_authority": self.require_execution_authority,
                     "claimable_types": list(claimable),
                 },
             ).first()
@@ -369,6 +378,19 @@ class JobWorker:
 
     def reclaim_expired_leases(self) -> int:
         """Return expired leases to the queue or dead-letter them at their attempt limit."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from agent_runtime.execution_api import reclaim_run_leases
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            run_count = pool.submit(
+                asyncio.run,
+                reclaim_run_leases(
+                    self.tenant_id,
+                    self.workspace_id,
+                    self._engine.url.render_as_string(hide_password=False),
+                ),
+            ).result()
         with self._engine.begin() as connection:
             self._set_scope(connection)
             result = connection.execute(
@@ -385,6 +407,7 @@ class JobWorker:
                         END
                     WHERE tenant_id = CAST(:tenant_id AS uuid)
                       AND workspace_id = CAST(:workspace_id AS uuid)
+                      AND job_type <> 'run'
                       AND status = 'leased'
                       AND leased_until < clock_timestamp()
                 """),
@@ -409,6 +432,7 @@ class JobWorker:
                           SELECT run_id FROM runtime.jobs
                           WHERE tenant_id = CAST(:tenant_id AS uuid)
                             AND workspace_id = CAST(:workspace_id AS uuid)
+                            AND job_type <> 'run'
                             AND status = 'dead'
                             AND closed_reason = 'attempts_exhausted'
                             AND run_id IS NOT NULL
@@ -417,7 +441,7 @@ class JobWorker:
                 """),
                 {"tenant_id": self.tenant_id, "workspace_id": self.workspace_id},
             )
-            return count
+            return count + run_count
 
     def _set_run_status(self, job: JobRecord, status: str, *, terminal: bool = False) -> None:
         """Retained for extension job backwards compatibility."""
@@ -665,9 +689,9 @@ class JobWorker:
         self._running = True
         try:
             while self._running:
-                job = self.lease_next_job()
+                job = await asyncio.to_thread(self.lease_next_job)
                 if job is None:
-                    self.reclaim_expired_leases()
+                    await asyncio.to_thread(self.reclaim_expired_leases)
                     try:
                         await asyncio.sleep(poll_interval_seconds)
                     except asyncio.CancelledError:

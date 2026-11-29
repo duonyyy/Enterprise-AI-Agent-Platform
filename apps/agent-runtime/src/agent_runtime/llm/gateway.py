@@ -23,9 +23,11 @@ from agent_contracts.model_contracts import (
     ModelStreamingDelta,
     ModelUsage,
 )
+from platform_common.execution import LeaseIdentity
 from platform_common.rls import set_rls_context
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agent_runtime.auth import RuntimePrincipal
 from agent_runtime.llm.authority import ModelAuthority, ModelBinding
@@ -42,11 +44,17 @@ from agent_runtime.llm.budget_ledger import (
 from agent_runtime.llm.errors import (
     IdempotencyConflictError,
     ModelContextTooLargeError,
+    ModelOutcomeUnknownError,
     ModelPolicyDeniedError,
     ModelTimeoutError,
     ModelUnavailableError,
 )
 from agent_runtime.llm.ports import EmbeddingPort, GenerationPort, StreamingPort, TokenProfilePort
+from agent_runtime.llm.response_receipt import (
+    ReceiptIdentity,
+    ResponseReceiptPort,
+    StagedReceipt,
+)
 from agent_runtime.llm.secrets import ScopedSecretResolver
 
 logger = logging.getLogger(__name__)
@@ -60,6 +68,8 @@ class _Call:
     dispatch_token: UUID
     binding: ModelBinding
     auth_header: str | None
+    request_hash: str
+    recovered_response: ModelGenerationResponse | None = None
 
 
 class ModelGateway:
@@ -75,6 +85,8 @@ class ModelGateway:
         embedding_adapter: EmbeddingPort | None = None,
         timeout_seconds: float = 60,
         ready_capabilities: frozenset[str] = frozenset(),
+        response_store: ResponseReceiptPort | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> None:
         if not 0 < timeout_seconds <= 300:
             raise ValueError("Model timeout must be in (0, 300]")
@@ -87,6 +99,8 @@ class ModelGateway:
         self._authority = authority
         self._timeout = timeout_seconds
         self._ready_capabilities = ready_capabilities
+        self._response_store = response_store
+        self._session_factory = session_factory
 
     @property
     def ready_capabilities(self) -> frozenset[str]:
@@ -115,6 +129,191 @@ class ModelGateway:
             embedding=isinstance(request, ModelEmbeddingRequest),
         )
 
+    async def _commit_receipt(
+        self,
+        session: AsyncSession,
+        request: Request,
+        call: _Call,
+        staged: StagedReceipt,
+        known: bool,
+    ) -> None:
+        try:
+            await session.commit()
+            return
+        except (SQLAlchemyError, OSError):
+            # An exception cannot establish rollback: resolve on a new connection.
+            await session.invalidate()
+            if self._session_factory is None:
+                raise ModelUnavailableError("Receipt commit is not confirmed") from None
+        async with self._session_factory() as fresh:
+            await set_rls_context(
+                fresh, tenant_id=str(request.tenant_id), workspace_id=str(request.workspace_id)
+            )
+            row = (
+                (
+                    await fresh.execute(
+                        text("""
+                SELECT r.status,a.response_ref,a.response_sha256,a.response_size_bytes,a.response_key_id,
+                       EXISTS(SELECT 1 FROM ops.model_usage u WHERE u.tenant_id=r.tenant_id
+                         AND u.workspace_id=r.workspace_id AND u.reservation_id=r.id AND u.attempt_id=a.id) AS has_usage
+                FROM ops.model_reservations r JOIN ops.model_attempts a
+                  ON (a.tenant_id,a.workspace_id,a.reservation_id)=(r.tenant_id,r.workspace_id,r.id)
+                WHERE r.tenant_id=:tenant AND r.workspace_id=:workspace AND r.id=:reservation
+                  AND a.id=:attempt AND a.dispatch_token=:token
+            """),
+                        {
+                            "tenant": request.tenant_id,
+                            "workspace": request.workspace_id,
+                            "reservation": call.reservation.id,
+                            "attempt": call.reservation.attempt_id,
+                            "token": call.dispatch_token,
+                        },
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                row is None
+                or (
+                    row["response_ref"],
+                    row["response_sha256"],
+                    row["response_size_bytes"],
+                    row["response_key_id"],
+                )
+                != (staged.ref, staged.sha256, staged.size_bytes, staged.key_id)
+                or row["status"] != ("settled" if known else "unknown")
+                or (known and not row["has_usage"])
+            ):
+                raise ModelUnavailableError("Receipt commit is not confirmed")
+
+    async def _check_worker_fence(
+        self,
+        session: AsyncSession,
+        lease: LeaseIdentity,
+        request: Request,
+        run_id: UUID | None,
+        job_id: UUID | None,
+    ) -> datetime:
+        """Fence releases and dispatches against the current active run/job lease."""
+        if (lease.tenant_id, lease.workspace_id, lease.run_id, lease.job_id) != (
+            str(request.tenant_id),
+            str(request.workspace_id),
+            str(run_id),
+            str(job_id),
+        ):
+            raise ModelPolicyDeniedError("Worker lease scope mismatch")
+        await set_rls_context(
+            session, tenant_id=str(request.tenant_id), workspace_id=str(request.workspace_id)
+        )
+        params = {
+            "tenant": request.tenant_id,
+            "workspace": request.workspace_id,
+            "run": run_id,
+            "job": job_id,
+            "worker": lease.leased_by,
+            "token": UUID(lease.lease_token),
+            "attempt": lease.attempt,
+        }
+        # Explicit run -> job lock ordering; evaluate the database clock only
+        # after both lock waits, so an expired predicate cannot grant a lease.
+        await session.execute(
+            text("""SELECT id FROM runtime.runs WHERE tenant_id=:tenant
+                AND workspace_id=:workspace AND id=:run FOR SHARE"""),
+            params,
+        )
+        await session.execute(
+            text("""SELECT id FROM runtime.jobs WHERE tenant_id=:tenant
+                AND workspace_id=:workspace AND id=:job AND run_id=:run FOR SHARE"""),
+            params,
+        )
+        valid = (
+            await session.execute(
+                text("""
+            SELECT r.execution_deadline_at FROM runtime.runs r JOIN runtime.jobs j
+              ON (j.tenant_id,j.workspace_id,j.run_id)=(r.tenant_id,r.workspace_id,r.id)
+            WHERE r.tenant_id=:tenant AND r.workspace_id=:workspace AND r.id=:run
+              AND r.status='running' AND r.execution_deadline_at > clock_timestamp()
+              AND (r.authority_expires_at IS NULL OR r.authority_expires_at > clock_timestamp())
+              AND j.id=:job AND j.status='leased' AND j.leased_by=:worker
+              AND j.lease_token=:token AND j.attempt=:attempt AND j.leased_until > clock_timestamp()
+        """),
+                params,
+            )
+        ).scalar_one_or_none()
+        if not isinstance(valid, datetime):
+            raise ModelPolicyDeniedError("Worker lease or execution deadline expired")
+        return valid
+
+    async def _bind_model_step(
+        self,
+        session: AsyncSession,
+        request: Request,
+        lease: LeaseIdentity,
+        reservation: BudgetReservation,
+        request_hash: str,
+    ) -> None:
+        """Pin all claim attempts of this occurrence to the original ledger identity."""
+        run_id = UUID(str(lease.run_id))
+        conflict = (
+            await session.execute(
+                text("""
+            SELECT id FROM runtime.run_steps WHERE tenant_id=:tenant
+              AND workspace_id=:workspace AND run_id=:run AND step_key='generate_answer'
+              AND model_request_id IS NOT NULL
+              AND (model_request_id<>:request OR model_request_sha256<>:hash
+                   OR model_reservation_id<>:reservation OR model_attempt_id<>:attempt)
+            LIMIT 1
+        """),
+                {
+                    "tenant": request.tenant_id,
+                    "workspace": request.workspace_id,
+                    "run": run_id,
+                    "request": request.request_id,
+                    "hash": request_hash,
+                    "reservation": reservation.id,
+                    "attempt": reservation.attempt_id,
+                },
+            )
+        ).scalar_one_or_none()
+        if conflict is not None:
+            raise IdempotencyConflictError("Logical step model identity changed")
+        step = (
+            await session.execute(
+                text("""
+            INSERT INTO runtime.run_steps
+                (tenant_id,workspace_id,run_id,step_key,attempt,status,model_request_id,
+                 model_request_sha256,model_reservation_id,model_attempt_id)
+            VALUES (:tenant,:workspace,:run,'generate_answer',:claim_attempt,'running',:request,
+                    :hash,:reservation,:attempt)
+            ON CONFLICT (tenant_id,workspace_id,run_id,step_key,attempt) DO UPDATE
+            SET model_request_id=EXCLUDED.model_request_id,
+                model_request_sha256=EXCLUDED.model_request_sha256,
+                model_reservation_id=EXCLUDED.model_reservation_id,
+                model_attempt_id=EXCLUDED.model_attempt_id
+            WHERE (run_steps.model_request_id IS NULL OR
+                  (run_steps.model_request_id=EXCLUDED.model_request_id AND
+                   run_steps.model_request_sha256=EXCLUDED.model_request_sha256))
+              AND (run_steps.model_reservation_id IS NULL OR
+                  (run_steps.model_reservation_id=EXCLUDED.model_reservation_id AND
+                   run_steps.model_attempt_id=EXCLUDED.model_attempt_id))
+            RETURNING id
+        """),
+                {
+                    "tenant": request.tenant_id,
+                    "workspace": request.workspace_id,
+                    "run": run_id,
+                    "request": request.request_id,
+                    "hash": request_hash,
+                    "reservation": reservation.id,
+                    "attempt": reservation.attempt_id,
+                    "claim_attempt": lease.attempt,
+                },
+            )
+        ).scalar_one_or_none()
+        if step is None:
+            raise IdempotencyConflictError("Logical step model identity changed")
+
     @asynccontextmanager
     async def _attempt(
         self,
@@ -125,10 +324,17 @@ class ModelGateway:
         principal: RuntimePrincipal,
         run_id: UUID | None,
         job_id: UUID | None,
+        lease: LeaseIdentity | None = None,
     ) -> AsyncIterator[_Call]:
         assert request.model_config_id is not None
         payload = request.model_dump(mode="json", exclude={"deadline"})
         payload.update(actor_id=principal.user_id, run_id=str(run_id), job_id=str(job_id))
+        request_hash = hashlib.sha256(canonicalize_json(payload)).hexdigest()
+        if lease is not None:
+            # Acquire run/job before ledger locks. A stale worker cannot even
+            # reserve new budget; accounting after dispatch is a separate path.
+            await self._authorize(session, request, principal, run_id, job_id)
+            await self._check_worker_fence(session, lease, request, run_id, job_id)
         reservation = await self._ledger.reserve(
             session,
             BudgetReservationRequest(
@@ -138,22 +344,130 @@ class ModelGateway:
                 caller_id=UUID(principal.user_id),
                 model_config_id=request.model_config_id,
                 operation_key=str(request.request_id),
-                request_hash=hashlib.sha256(canonicalize_json(payload)).hexdigest(),
+                request_hash=request_hash,
                 envelope=envelope,
                 run_id=run_id,
                 job_id=job_id,
                 expires_at=datetime.now(UTC) + timedelta(seconds=self._timeout + 30),
             ),
         )
+        if lease is not None:
+            try:
+                await self._bind_model_step(session, request, lease, reservation, request_hash)
+            except (IdempotencyConflictError, SQLAlchemyError):
+                # A rejected new key must not leave an admitted reservation in
+                # the caller's transaction for an accidental later commit.
+                await session.rollback()
+                raise
         await session.commit()
-        if reservation.replayed:
-            # Ledger retains receipts, not text/vectors. Never re-dispatch merely
-            # to reconstruct a response or interfere with another request.
+        token: UUID | None = None
+        if reservation.replayed and reservation.status == "settled" and lease is not None:
+            if self._response_store is None or run_id is None or job_id is None:
+                raise ModelUnavailableError("Receipt storage is unavailable")
+            await self._authorize(session, request, principal, run_id, job_id)
+            await self._check_worker_fence(session, lease, request, run_id, job_id)
+            row = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT response_ref,response_sha256,response_size_bytes,response_key_id,dispatch_token
+                FROM ops.model_attempts WHERE tenant_id=:tenant AND workspace_id=:workspace
+                  AND reservation_id=:reservation AND id=:attempt AND status='settled'
+            """),
+                        {
+                            "tenant": request.tenant_id,
+                            "workspace": request.workspace_id,
+                            "reservation": reservation.id,
+                            "attempt": reservation.attempt_id,
+                        },
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None or any(
+                row[key] is None
+                for key in (
+                    "response_ref",
+                    "response_sha256",
+                    "response_size_bytes",
+                    "response_key_id",
+                    "dispatch_token",
+                )
+            ):
+                raise ModelUnavailableError("Settled response receipt is unavailable")
+            staged = StagedReceipt(
+                row["response_ref"],
+                row["response_sha256"],
+                row["response_size_bytes"],
+                row["response_key_id"],
+            )
+            token = row["dispatch_token"]
+            await session.commit()
+            identity = ReceiptIdentity(
+                request.tenant_id,
+                request.workspace_id,
+                run_id,
+                job_id,
+                request.request_id,
+                request_hash,
+                reservation.id,
+                reservation.attempt_id,
+            )
+            response = await self._response_store.read(identity, staged)
+            if (
+                response.usage.usage_source == "unknown"
+                or response.usage.input_tokens is None
+                or response.usage.output_tokens is None
+            ):
+                raise ModelOutcomeUnknownError()
+            await self._authorize(session, request, principal, run_id, job_id)
+            await self._check_worker_fence(session, lease, request, run_id, job_id)
+            await session.commit()
+            yield _Call(reservation, token, binding, None, request_hash, response)
+            return
+        if (
+            reservation.replayed
+            and lease is not None
+            and reservation.status in {"dispatched", "unknown"}
+        ):
+            await self._authorize(session, request, principal, run_id, job_id)
+            await self._check_worker_fence(session, lease, request, run_id, job_id)
+            if reservation.status == "dispatched":
+                token = (
+                    await session.execute(
+                        text("""
+                    SELECT dispatch_token FROM ops.model_attempts
+                    WHERE tenant_id=:tenant AND workspace_id=:workspace
+                      AND reservation_id=:reservation AND id=:attempt AND status='dispatched'
+                """),
+                        {
+                            "tenant": request.tenant_id,
+                            "workspace": request.workspace_id,
+                            "reservation": reservation.id,
+                            "attempt": reservation.attempt_id,
+                        },
+                    )
+                ).scalar_one_or_none()
+                if token is None:
+                    raise ModelUnavailableError("Attempt state changed during recovery")
+                await self._ledger.mark_unknown(
+                    session,
+                    tenant_id=request.tenant_id,
+                    workspace_id=request.workspace_id,
+                    reservation_id=reservation.id,
+                    attempt_id=reservation.attempt_id,
+                    dispatch_token=token,
+                )
+            await session.commit()
+            raise ModelOutcomeUnknownError()
+        if reservation.replayed and not (lease is not None and reservation.status == "reserved"):
             raise IdempotencyConflictError(
                 "Operation already admitted; inspect its durable receipt"
             )
-        token: UUID | None = None
         finished = False
+        failed = False
+        unresolved = False
         try:
             current, secret_ref, _ = await self._authorize(
                 session, request, principal, run_id, job_id
@@ -166,6 +480,8 @@ class ModelGateway:
                     "model-gateway", request.tenant_id, request.workspace_id, secret_ref
                 )
                 header = f"Bearer {secret.expose_secret()}"
+            if lease is not None:
+                await self._check_worker_fence(session, lease, request, run_id, job_id)
             token = await self._ledger.mark_dispatched(
                 session,
                 tenant_id=request.tenant_id,
@@ -174,27 +490,30 @@ class ModelGateway:
                 attempt_id=reservation.attempt_id,
             )
             await session.commit()
-            yield _Call(reservation, token, binding, header)
+            yield _Call(reservation, token, binding, header, request_hash)
             finished = True
+        except Exception:
+            failed = True
+            raise
         finally:
             if not finished:
                 try:
                     async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
                         await session.rollback()
-                        if token is None:
+                        if token is None and not reservation.replayed and lease is None:
                             await self._ledger.release_before_dispatch(
                                 session,
                                 tenant_id=request.tenant_id,
                                 workspace_id=request.workspace_id,
                                 reservation_id=reservation.id,
                             )
-                        else:
+                        elif token is not None:
                             await set_rls_context(
                                 session,
                                 tenant_id=str(request.tenant_id),
                                 workspace_id=str(request.workspace_id),
                             )
-                            state = (
+                            state: str = (
                                 await session.execute(
                                     text(
                                         "SELECT status FROM ops.model_reservations WHERE tenant_id=:tenant "
@@ -207,6 +526,7 @@ class ModelGateway:
                                     },
                                 )
                             ).scalar_one()
+                            unresolved = state in {"dispatched", "unknown"}
                             if state == "dispatched":
                                 await self._ledger.mark_unknown(
                                     session,
@@ -221,9 +541,21 @@ class ModelGateway:
                     logger.error("Model cleanup unavailable; durable reservation retained")
                     # Do not retry rollback outside the bounded cleanup context.
                     # Keep the durable reservation for recovery; caller owns disposal.
+                    unresolved = token is not None
+                if failed and unresolved and lease is not None:
+                    # Once dispatched, lack of confirmed durable evidence is not
+                    # an ordinary retryable infrastructure error. Cancellation
+                    # itself still propagates; stale workers cannot terminalize.
+                    raise ModelOutcomeUnknownError() from None
 
     async def _settle(
-        self, session: AsyncSession, request: Request, call: _Call, usage: ModelUsage
+        self,
+        session: AsyncSession,
+        request: Request,
+        call: _Call,
+        usage: ModelUsage,
+        *,
+        commit: bool = True,
     ) -> None:
         if (
             usage.usage_source == "unknown"
@@ -234,7 +566,7 @@ class ModelGateway:
         await set_rls_context(
             session, tenant_id=str(request.tenant_id), workspace_id=str(request.workspace_id)
         )
-        snapshot = (
+        snapshot: dict[str, str] = (
             await session.execute(
                 text(
                     "SELECT pricing_snapshot FROM ops.model_reservations "
@@ -248,10 +580,12 @@ class ModelGateway:
             )
         ).scalar_one()
         try:
-            pricing = ModelPricing(
-                pricingVersion=snapshot["pricing_version"],
-                costPerPromptTokenUsd=Decimal(snapshot["cost_per_prompt_token_usd"]),
-                costPerCompletionTokenUsd=Decimal(snapshot["cost_per_completion_token_usd"]),
+            pricing = ModelPricing.model_validate(
+                {
+                    "pricingVersion": snapshot["pricing_version"],
+                    "costPerPromptTokenUsd": Decimal(snapshot["cost_per_prompt_token_usd"]),
+                    "costPerCompletionTokenUsd": Decimal(snapshot["cost_per_completion_token_usd"]),
+                }
             )
             cost = compute_settlement_cost(
                 pricing, usage.input_tokens, usage.output_tokens, usage.usage_source
@@ -274,7 +608,8 @@ class ModelGateway:
             usage_source=usage.usage_source,
             cost_usd=cost,
         )
-        await session.commit()
+        if commit:
+            await session.commit()
 
     def _duration(self, request: Request) -> float:
         deadline = request.deadline if isinstance(request, ModelGenerationRequest) else None
@@ -296,8 +631,21 @@ class ModelGateway:
         job_id: UUID | None,
         *,
         stream: bool = False,
+        total_token_limit: int | None = None,
+        lease: LeaseIdentity | None = None,
     ) -> tuple[ModelGenerationRequest, ModelBinding, AdmissionEnvelope]:
         binding, _, settings = await self._authorize(session, request, principal, run_id, job_id)
+        if lease is not None:
+            pinned_deadline = await self._check_worker_fence(
+                session, lease, request, run_id, job_id
+            )
+            request = request.model_copy(
+                update={
+                    "deadline": min(request.deadline, pinned_deadline)
+                    if request.deadline
+                    else pinned_deadline
+                }
+            )
         if binding.endpoint_url is None:
             raise ModelPolicyDeniedError("Generation requires a provisioned HTTP route")
         profile = binding.profile
@@ -333,9 +681,15 @@ class ModelGateway:
         )
         if measurement.basis == "unknown":
             raise ModelPolicyDeniedError("Verified counting profile is required")
-        envelope = calculate_admission_envelope(
-            profile, measurement.input_tokens, settings.get("max_output_tokens")
-        )
+        requested_output = settings.get("max_output_tokens")
+        if total_token_limit is not None:
+            if type(total_token_limit) is not int or total_token_limit <= measurement.input_tokens:
+                raise ModelContextTooLargeError("Mandatory context exhausts the run token budget")
+            requested_output = min(
+                requested_output or profile.context_limits.max_output_tokens,
+                total_token_limit - measurement.input_tokens,
+            )
+        envelope = calculate_admission_envelope(profile, measurement.input_tokens, requested_output)
         if measurement.input_tokens > profile.calculate_allowance(
             output_reserve=envelope.max_output_tokens
         ):
@@ -358,22 +712,98 @@ class ModelGateway:
         principal: RuntimePrincipal,
         run_id: UUID | None = None,
         job_id: UUID | None = None,
+        total_token_limit: int | None = None,
+        lease: LeaseIdentity | None = None,
     ) -> ModelGenerationResponse:
+        if lease is not None and self._response_store is None:
+            raise ModelUnavailableError("Worker receipt storage is unavailable")
         try:
-            async with asyncio.timeout(self._duration(request)):
+            async with asyncio.timeout(self._duration(request)) as deadline_guard:
                 request, binding, envelope = await self._prepare(
-                    session, request, principal, run_id, job_id
+                    session,
+                    request,
+                    principal,
+                    run_id,
+                    job_id,
+                    total_token_limit=total_token_limit,
+                    lease=lease,
                 )
+                if lease is not None:
+                    current_limit = deadline_guard.when()
+                    assert current_limit is not None
+                    deadline_guard.reschedule(
+                        min(
+                            current_limit,
+                            asyncio.get_running_loop().time() + self._duration(request),
+                        )
+                    )
                 if self._generation is None:
                     raise ModelUnavailableError("Generation is not configured")
                 async with self._attempt(
-                    session, request, binding, envelope, principal, run_id, job_id
+                    session, request, binding, envelope, principal, run_id, job_id, lease
                 ) as call:
+                    if call.recovered_response is not None:
+                        return call.recovered_response
                     response = await self._generation.generate(
                         request, auth_header=call.auth_header, endpoint_url=binding.endpoint_url
                     )
-                    await self._settle(session, request, call, response.usage)
+                    if (
+                        self._response_store is not None
+                        and run_id is not None
+                        and job_id is not None
+                    ):
+                        identity = ReceiptIdentity(
+                            tenant_id=request.tenant_id,
+                            workspace_id=request.workspace_id,
+                            run_id=run_id,
+                            job_id=job_id,
+                            request_id=request.request_id,
+                            request_sha256=call.request_hash,
+                            reservation_id=call.reservation.id,
+                            attempt_id=call.reservation.attempt_id,
+                        )
+                        staged = await self._response_store.stage(identity, response)
+                        usage = response.usage
+                        known = (
+                            usage.usage_source != "unknown"
+                            and usage.input_tokens is not None
+                            and usage.output_tokens is not None
+                        )
+                        if known:
+                            await self._settle(session, request, call, usage, commit=False)
+                        else:
+                            await self._ledger.mark_unknown(
+                                session,
+                                tenant_id=request.tenant_id,
+                                workspace_id=request.workspace_id,
+                                reservation_id=call.reservation.id,
+                                attempt_id=call.reservation.attempt_id,
+                                dispatch_token=call.dispatch_token,
+                            )
+                        await self._ledger.attach_response_receipt(
+                            session,
+                            tenant_id=request.tenant_id,
+                            workspace_id=request.workspace_id,
+                            reservation_id=call.reservation.id,
+                            attempt_id=call.reservation.attempt_id,
+                            dispatch_token=call.dispatch_token,
+                            response_ref=staged.ref,
+                            response_sha256=staged.sha256,
+                            response_size_bytes=staged.size_bytes,
+                            response_key_id=staged.key_id,
+                        )
+                        await self._commit_receipt(session, request, call, staged, known)
+                        if not known:
+                            if lease is not None:
+                                raise ModelOutcomeUnknownError()
+                            raise ModelUnavailableError(
+                                "Usage unavailable; reconciliation required"
+                            )
+                    else:
+                        await self._settle(session, request, call, response.usage)
                     await self._authorize(session, request, principal, run_id, job_id)
+                    if lease is not None:
+                        await self._check_worker_fence(session, lease, request, run_id, job_id)
                     await session.commit()
                     return response
         except TimeoutError:

@@ -6,9 +6,10 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
+from typing import Final, cast
 from uuid import UUID
 
+from agent_contracts.execution_validation import validate_execution_payload
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAX_CIPHERTEXT_BYTES: Final[int] = 16384
@@ -62,6 +63,7 @@ class ExecutionGrant:
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> ExecutionGrant:
+        validate_execution_payload("execution-grant", data)
         return cls(
             issuer=str(data["issuer"]),
             subject=str(data["subject"]),
@@ -70,8 +72,9 @@ class ExecutionGrant:
             workspace_id=str(data["workspace_id"]),
             run_id=str(data["run_id"]),
             parent_session_id=str(data["parent_session_id"]),
-            parent_rotation_version=int(data["parent_rotation_version"]),  # type: ignore[arg-type]
-            original_scopes=tuple(str(s) for s in data.get("original_scopes", ())),  # type: ignore[union-attr]
+            # Canonical validation above proves these exact types; no coercion.
+            parent_rotation_version=cast(int, data["parent_rotation_version"]),
+            original_scopes=tuple(cast(list[str], data["original_scopes"])),
             granted_at=str(data["granted_at"]),
             authority_expires_at=str(data["authority_expires_at"]),
         )
@@ -114,6 +117,7 @@ def encrypt_execution_grant(
     key_id: str = DEFAULT_KEY_ID,
 ) -> tuple[bytes, str, datetime]:
     """Encrypt execution grant with fresh nonce and canonical AAD."""
+    validate_execution_payload("execution-grant", grant.to_dict())
     payload = json.dumps(grant.to_dict(), separators=(",", ":"), sort_keys=True).encode("utf-8")
     nonce = os.urandom(NONCE_BYTES)
     aad = build_grant_aad(

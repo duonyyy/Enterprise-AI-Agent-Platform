@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/execution-grant.v1.schema.json",
+  "title": "ExecutionGrant",
+  "description": "Private backend authority envelope; existing snake_case v1 wire, encrypted at rest; never public metadata.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tenant_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspace_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "issuer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "parent_session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "parent_rotation_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "original_scopes": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    },
+    "granted_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "authority_expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+    }
+  },
+  "required": [
+    "user_id",
+    "tenant_id",
+    "workspace_id",
+    "run_id",
+    "issuer",
+    "subject",
+    "parent_session_id",
+    "parent_rotation_version",
+    "original_scopes",
+    "granted_at",
+    "authority_expires_at"
+  ]
+}

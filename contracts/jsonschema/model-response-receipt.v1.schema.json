@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/model-response-receipt.v1.schema.json",
+  "title": "ModelResponseReceipt",
+  "description": "Private encrypted response snapshot; never a public download contract.",
+  "type": "object",
+  "required": ["schemaVersion", "tenantId", "workspaceId", "runId", "jobId", "requestId", "requestSha256", "reservationId", "attemptId", "response"],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "tenantId": { "type": "string", "format": "uuid" },
+    "workspaceId": { "type": "string", "format": "uuid" },
+    "runId": { "type": "string", "format": "uuid" },
+    "jobId": { "type": "string", "format": "uuid" },
+    "requestId": { "type": "string", "format": "uuid" },
+    "requestSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "reservationId": { "type": "string", "format": "uuid" },
+    "attemptId": { "type": "string", "format": "uuid" },
+    "response": { "$ref": "model-generation-response.v1.schema.json" }
+  },
+  "additionalProperties": false
+}

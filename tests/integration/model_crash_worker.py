@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import UUID
 
 from agent_contracts.model_contracts import ModelGenerationRequest, ModelMessage
+from agent_runtime.application.run_data import RunDataError
 from agent_runtime.auth import (
     RedisParentSessionVerifier,
     RuntimePrincipal,
@@ -19,9 +20,17 @@ from agent_runtime.auth import (
 )
 from agent_runtime.llm.budget_ledger import PostgresModelBudgetLedger
 from agent_runtime.llm.composition import model_gateway_resources
-from agent_runtime.llm.errors import IdempotencyConflictError
+from agent_runtime.llm.errors import (
+    IdempotencyConflictError,
+    ModelOutcomeUnknownError,
+    ModelPolicyDeniedError,
+)
+from agent_runtime.llm.response_receipt import EncryptedResponseStore, ReceiptIntegrityError
+from agent_runtime.persistence.object_store import S3SigV4ObjectStore
 from agent_runtime.settings import RuntimeSettings
+from platform_common.execution import LeaseIdentity
 from platform_common.rls import set_rls_context
+from platform_common.runtime_keys import ScopedRuntimeKeyResolver
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -52,11 +61,15 @@ async def main() -> None:
         async def commit(self):
             await super().commit()
             phase = self.info.pop("crash_phase", None)
+            if args.stop == "commit_ack" and phase == "settled":
+                raise OSError("Owned fixture dropped acknowledgement after server commit")
             if args.action == "generate" and args.stop == phase:
                 await pause(phase)
 
     class BarrierLedger(PostgresModelBudgetLedger):
         async def reserve(self, session, request):
+            if args.stop == "before_reserve":
+                await pause("before_reserve")
             result = await super().reserve(session, request)
             session.info["crash_phase"] = "reserved"
             return result
@@ -73,7 +86,16 @@ async def main() -> None:
             session.info["crash_phase"] = "settled"
             return result
 
-    engine = create_async_engine(os.environ["MODEL_CRASH_DATABASE_URL"], poolclass=NullPool)
+        async def attach_response_receipt(self, session, **kwargs):
+            await super().attach_response_receipt(session, **kwargs)
+            if args.stop == "pointer_tx":
+                await pause("pointer_tx")
+
+    engine = create_async_engine(
+        os.environ["MODEL_CRASH_DATABASE_URL"],
+        poolclass=NullPool,
+        connect_args={"ssl": False},  # Owned loopback PG protocol relay only.
+    )
     factory = async_sessionmaker(engine, class_=BarrierSession, expire_on_commit=False)
     settings = RuntimeSettings(
         _env_file=None,
@@ -96,6 +118,8 @@ async def main() -> None:
             user, required_scope="run:start", session_factory=scoped, settings=settings
         )
 
+    objects = None
+    resolver = None
     try:
         if args.action == "claim":
             from datetime import timedelta
@@ -114,7 +138,46 @@ async def main() -> None:
                 flush=True,
             )
             return
-        async with model_gateway_resources(settings, principal_check=check) as gateway:
+        receipt_config = packet.get("receipt")
+        objects = None
+        resolver = None
+        receipts = None
+        lease = None
+        if receipt_config:
+            objects = S3SigV4ObjectStore(**receipt_config["objects"])
+            resolver = ScopedRuntimeKeyResolver(
+                {}
+                if receipt_config.get("omit_key")
+                else {
+                    (
+                        "agent-runtime",
+                        UUID(scope["tenant_id"]),
+                        UUID(scope["workspace_id"]),
+                        "runtime_execution",
+                        "fixture",
+                    ): Path(receipt_config["key_path"]).read_bytes()
+                }
+            )
+
+            class BarrierReceipts(EncryptedResponseStore):
+                async def stage(self, identity, response):
+                    if args.stop == "before_object":
+                        await pause("before_object")
+                    staged = await super().stage(identity, response)
+                    if args.stop == "object":
+                        await pause("object")
+                    return staged
+
+            receipts = BarrierReceipts(
+                store=objects,
+                bucket=receipt_config["objects"]["bucket"],
+                key_resolver=resolver,
+                primary_key_id="fixture",
+            )
+            lease = LeaseIdentity(**receipt_config["lease"])
+        async with model_gateway_resources(
+            settings, principal_check=check, response_store=receipts, session_factory=factory
+        ) as gateway:
             # Fault hooks wrap successful ledger calls; orchestration, commits,
             # scopes, normalization and network transport remain production code.
             gateway._ledger = BarrierLedger()
@@ -130,7 +193,12 @@ async def main() -> None:
             async with factory() as session:
                 try:
                     result = await gateway.generate(
-                        session, request, principal=principal, run_id=UUID(scope["run_id"])
+                        session,
+                        request,
+                        principal=principal,
+                        run_id=UUID(scope["run_id"]),
+                        job_id=UUID(lease.job_id) if lease else None,
+                        lease=lease,
                     )
                     print(
                         "RESULT:"
@@ -139,9 +207,32 @@ async def main() -> None:
                         ),
                         flush=True,
                     )
+                except ModelOutcomeUnknownError:
+                    if lease is not None:
+                        from agent_runtime.application.execution.state_owner import (
+                            ExecutionStateOwner,
+                        )
+
+                        outcome = await ExecutionStateOwner(
+                            session_factory=scoped, settings=settings
+                        ).fail_execution(
+                            lease_identity=lease,
+                            error_code="model_outcome_unknown",
+                            closed_reason="outcome_unknown",
+                        )
+                        assert outcome.terminal
+                    print('RESULT:{"outcome":"unknown"}', flush=True)
                 except IdempotencyConflictError:
                     print('RESULT:{"outcome":"replay_conflict"}', flush=True)
+                except ModelPolicyDeniedError:
+                    print('RESULT:{"outcome":"denied"}', flush=True)
+                except (LookupError, ReceiptIntegrityError, RunDataError):
+                    print('RESULT:{"outcome":"unavailable"}', flush=True)
     finally:
+        if objects is not None:
+            await objects.aclose()
+        if resolver is not None:
+            resolver.close()
         set_parent_session_verifier(None)
         verifier.close()
         await engine.dispose()
