@@ -141,6 +141,20 @@ def test_execution_authority_guard_delta_cannot_be_silently_weakened(tmp_path: P
     )
 
 
+def test_fenced_graph_checkpoints_guard_delta_cannot_be_silently_weakened(tmp_path: Path) -> None:
+    validator = _load_validator_module()
+    migrations_dir = _copy_migrations(tmp_path)
+    path = migrations_dir / "0012_fenced_graph_checkpoints.sql"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("16777216", "33554432"),
+        encoding="utf-8",
+    )
+    assert any(
+        "reviewed checkpoint store guards" in e
+        for e in validator.validate_database_schema(migrations_dir)
+    )
+
+
 def test_missing_domain_table_fails(tmp_path: Path) -> None:
     validator = _load_validator_module()
     migrations_dir = _copy_migrations(tmp_path)

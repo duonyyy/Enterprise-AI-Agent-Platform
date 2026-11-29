@@ -40,7 +40,7 @@ def test_fresh_migration_bootstrap_and_technical_table(
             "SELECT version, name, checksum, applied_by FROM public.schema_migrations ORDER BY version"
         )
         rows = cur.fetchall()
-        assert len(rows) == 10
+        assert len(rows) == 13
         assert rows[0][0] == "0001"
         assert rows[0][1] == "0001_baseline.sql"
         assert rows[1][0] == "0002"
@@ -61,6 +61,12 @@ def test_fresh_migration_bootstrap_and_technical_table(
         assert rows[8][1] == "0009_run_admission_receipt_columns.sql"
         assert rows[9][0] == "0010"
         assert rows[9][1] == "0010_run_queue_deadline_and_job_closure.sql"
+        assert rows[10][0] == "0011"
+        assert rows[10][1] == "0011_run_execution_authority_and_fences.sql"
+        assert rows[11][0] == "0012"
+        assert rows[11][1] == "0012_fenced_graph_checkpoints.sql"
+        assert rows[12][0] == "0013"
+        assert rows[12][1] == "0013_model_response_receipts_and_run_results.sql"
 
         # Baseline plus the reviewed forward deltas.
         cur.execute(
@@ -74,12 +80,12 @@ def test_fresh_migration_bootstrap_and_technical_table(
             """
         )
         schema_counts = dict(cur.fetchall())
-        assert sum(schema_counts.values()) == 61
+        assert sum(schema_counts.values()) == 63
         assert schema_counts == {
             "iam": 6,
             "catalog": 17,
             "knowledge": 7,
-            "runtime": 12,
+            "runtime": 14,
             "integration": 6,
             "governance": 4,
             "ops": 9,
@@ -130,7 +136,19 @@ def test_migration_upgrade_preserves_data(isolated_database, tmp_path):
             "INSERT INTO iam.workspaces (tenant_id,id,slug,name) VALUES (%s,%s,%s,%s)",
             (tenant, workspace, "upgrade-ws", "Upgrade Workspace"),
         )
-    assert run_migrations(db_url) == ["0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"]
+    assert run_migrations(db_url) == [
+        "0003",
+        "0004",
+        "0005",
+        "0006",
+        "0007",
+        "0008",
+        "0009",
+        "0010",
+        "0011",
+        "0012",
+        "0013",
+    ]
     with psycopg.connect(db_url) as conn:
         assert conn.execute(
             "SELECT name FROM iam.workspaces WHERE id=%s", (workspace,)
@@ -210,6 +228,9 @@ def test_migration_advisory_locking(isolated_database):
         "0008",
         "0009",
         "0010",
+        "0011",
+        "0012",
+        "0013",
     ]
 
 
@@ -243,6 +264,9 @@ def test_check_and_dry_run_do_not_create_history(isolated_database):
         "0008",
         "0009",
         "0010",
+        "0011",
+        "0012",
+        "0013",
     ]
     from run_migrations import MigrationError
 
