@@ -1099,21 +1099,21 @@ def test_g6_d06_pg_dump_restore_and_app_role_rls(
         target_app_url = database_url(migrated_database, target_db, app=True)
 
         with psycopg.connect(target_owner_url) as conn:
-            # 1. Assert exactly 61 domain tables
+            # 1. Assert exactly 63 domain tables
             table_count = conn.execute(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('iam','catalog','knowledge','runtime','integration','governance','ops') AND table_type='BASE TABLE'"
             ).fetchone()[0]
-            assert table_count == 61
+            assert table_count == 63
 
-            # 2. Assert exactly 10 migrations applied in public.schema_migrations
+            # 2. Assert exactly 13 migrations applied in public.schema_migrations
             migrations = [
                 r[0]
                 for r in conn.execute(
                     "SELECT version FROM public.schema_migrations ORDER BY version"
                 ).fetchall()
             ]
-            assert len(migrations) == 10
-            assert migrations[-1] == "0010"
+            assert len(migrations) == 13
+            assert migrations[-1] == "0013"
 
             # 3. Assert runs and jobs state restored faithfully
             assert conn.execute(
