@@ -139,7 +139,11 @@ async def test_gateway_receives_bound_run_and_rejects_other_scope():
     seen = []
 
     class Gateway:
-        async def generate(self, session, request, *, principal, run_id, job_id, total_token_limit):
+        async def generate(
+            self, session, request, *, principal, run_id, job_id, total_token_limit, lease
+        ):
+            assert lease.run_id == str(run_id)
+            assert lease.job_id == str(job_id)
             assert total_token_limit == 16000
             seen.append((request, principal, run_id, job_id))
             return ModelGenerationResponse(
