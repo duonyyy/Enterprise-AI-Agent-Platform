@@ -12,6 +12,7 @@ from uuid import UUID
 import httpx
 from agent_contracts.model_contracts import ModelProfile
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agent_runtime.knowledge.embeddings import EMBEDDING_MODEL, E5EmbeddingModel
 from agent_runtime.llm.adapters.egress import PinnedEgressTransport
@@ -26,6 +27,7 @@ from agent_runtime.llm.budget_ledger import PostgresModelBudgetLedger
 from agent_runtime.llm.embedding_adapter import E5EmbeddingAdapter
 from agent_runtime.llm.gateway import ModelGateway
 from agent_runtime.llm.profile import TokenProfiler
+from agent_runtime.llm.response_receipt import EncryptedResponseStore
 from agent_runtime.llm.secrets import ScopedSecretResolver
 from agent_runtime.settings import RuntimeSettings
 
@@ -49,6 +51,8 @@ async def model_gateway_resources(
     settings: RuntimeSettings,
     *,
     principal_check: PrincipalCheck = check_runtime_principal,
+    response_store: EncryptedResponseStore | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> AsyncIterator[ModelGateway]:
     """Absent config is an empty fail-closed gateway; invalid config fails startup."""
     config = GatewayConfiguration(routes=[])
@@ -99,10 +103,13 @@ async def model_gateway_resources(
                 ready.add("generation")
                 if route.profile.capabilities.supports_stream:
                     ready.add("streaming")
-            elif (route.adapter == "e5" and embedding is not None
-                  and route.profile.capabilities.supports_embeddings
-                  and pricing.cost_per_prompt_token_usd == 0
-                  and pricing.cost_per_completion_token_usd == 0):
+            elif (
+                route.adapter == "e5"
+                and embedding is not None
+                and route.profile.capabilities.supports_embeddings
+                and pricing.cost_per_prompt_token_usd == 0
+                and pricing.cost_per_completion_token_usd == 0
+            ):
                 ready.add("embeddings")
         yield ModelGateway(
             budget_ledger=PostgresModelBudgetLedger(),
@@ -123,6 +130,8 @@ async def model_gateway_resources(
             ),
             timeout_seconds=settings.model_gateway_timeout_seconds,
             ready_capabilities=frozenset(ready),
+            response_store=response_store,
+            session_factory=session_factory,
         )
     finally:
         try:

@@ -31,6 +31,7 @@ from agent_runtime.auth import (
     ParentSessionVerifierProtocol,
     RuntimePrincipal,
     get_parent_session_verifier,
+    revalidate_runtime_authorization,
 )
 from agent_runtime.persistence.database import get_session_factory, scoped_session
 from agent_runtime.persistence.execution_repository import (
@@ -97,6 +98,15 @@ class ExecutionStateOwner:
                 workspace_concurrency_cap=workspace_concurrency_cap,
                 require_grant=require_grant,
             )
+
+    async def revalidate_authority(self, principal: RuntimePrincipal) -> None:
+        """Current Redis/IAM scope check before protected checkpoint I/O, outside locks."""
+        await revalidate_runtime_authorization(
+            principal,
+            required_scope="run:start",
+            session_factory=self._session_factory,
+            settings=self._settings,
+        )
 
     async def heartbeat(
         self,
@@ -313,6 +323,7 @@ class ExecutionStateOwner:
                 scopes=frozenset(grant.original_scopes),
                 session_id=grant.parent_session_id,
                 token_scopes=frozenset(grant.original_scopes),
+                token_expires_at=grant_exp.timestamp(),
             )
         elif require_grant:
             logger.warning("Execution grant required but absent on run %s", r_id)
@@ -501,4 +512,5 @@ class ExecutionStateOwner:
                 tenant_id=tenant_id,
                 workspace_id=workspace_id,
                 max_attempts=max_attempts,
+                outbox_publisher=self._outbox,
             )

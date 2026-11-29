@@ -25,6 +25,7 @@ dev = [
     "pyyaml>=6.0.2",
     "ruff>=0.8.0",
     "rank-bm25==0.2.2",
+    "types-jsonschema==4.26.0.20261006",
 ]
 
 [tool.ruff]

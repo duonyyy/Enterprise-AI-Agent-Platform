@@ -1,0 +1,294 @@
+"""LangGraph executor coordinating StateGraph execution, checkpointer, and state owner (DEC-07 D7-02 / D7-08)."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
+
+from langchain_core.runnables import RunnableConfig
+from platform_common.execution import (
+    AsyncRunExecutor,
+    ExecutionCommand,
+    ExecutionDisposition,
+    ExecutionDispositionType,
+)
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from agent_runtime.application.execution.data_adapter import ExecutionDataAdapter
+from agent_runtime.application.execution.model_adapter import bind_model_gateway
+from agent_runtime.application.execution.state_owner import ExecutionStateOwner
+from agent_runtime.engines.langgraph.context import ExecutionCapabilityError
+from agent_runtime.engines.langgraph.graph import (
+    ModelCaller,
+    ResultStager,
+    compile_execution_graph,
+)
+from agent_runtime.engines.langgraph.state import AgentRunState
+from agent_runtime.llm.gateway import ModelGateway
+from agent_runtime.persistence.checkpoint_saver import (
+    PostgresCheckpointSaver,
+    build_thread_id,
+)
+from agent_runtime.persistence.execution_repository import LostLeaseError
+from agent_runtime.settings import RuntimeSettings, get_settings
+
+logger = logging.getLogger(__name__)
+ExecutionInputLoader = Callable[[ExecutionCommand], Awaitable[AgentRunState]]
+ExecutionFinalizer = Callable[[ExecutionCommand, AgentRunState], Awaitable[ExecutionDisposition]]
+
+
+class LangGraphRunExecutor(AsyncRunExecutor):
+    """Executes single-turn fixed_plan agent runs using LangGraph and PostgreSQL checkpoints."""
+
+    def __init__(
+        self,
+        *,
+        state_owner: ExecutionStateOwner,
+        checkpointer: PostgresCheckpointSaver,
+        model_caller: ModelCaller | None = None,
+        input_loader: ExecutionInputLoader | None = None,
+        result_stager: ResultStager | None = None,
+        finalizer: ExecutionFinalizer | None = None,
+        data_adapter: ExecutionDataAdapter | None = None,
+        model_gateway: ModelGateway | None = None,
+        model_session_factory: async_sessionmaker[AsyncSession] | None = None,
+        settings: RuntimeSettings | None = None,
+    ) -> None:
+        self._state_owner = state_owner
+        self._checkpointer = checkpointer
+        self._model_caller = model_caller
+        self._input_loader = input_loader
+        self._result_stager = result_stager
+        self._finalizer = finalizer
+        self._data_adapter = data_adapter
+        self._model_gateway = model_gateway
+        self._model_session_factory = model_session_factory
+        self._settings = settings or get_settings()
+
+    async def execute(self, command: ExecutionCommand) -> ExecutionDisposition:
+        """Execute run lifecycle transition under active lease fencing.
+
+        Order:
+        1. begin_execution: checks grant, transitions queued -> running, pins started_at/deadline.
+        2. ainvoke graph: 3-node linear execution with checkpoints saved under active lease.
+        3. AFTER ainvoke completes, closes terminal state via state owner (complete or fail).
+        """
+        if (
+            self._model_caller is None
+            and (self._model_gateway is None or self._model_session_factory is None)
+        ) or (
+            self._data_adapter is None
+            and (self._input_loader is None or self._result_stager is None)
+        ):
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.DENIED,
+                lease_identity=command.lease_identity,
+                error_code="execution_backend_unavailable",
+                message="Execution input loader, model caller, or result stager is unavailable",
+                terminal=False,
+            )
+        # 1. Begin execution
+        try:
+            begin_res, _grant, principal = await self._state_owner.begin_execution(
+                lease_identity=command.lease_identity,
+                max_wall_time_seconds=self._settings.run_execution_max_wall_time_seconds,
+                require_grant=self._settings.run_execution_grants_enabled,
+            )
+        except LostLeaseError:
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.LOST_LEASE,
+                lease_identity=command.lease_identity,
+                error_code="lost_lease",
+                terminal=False,
+            )
+        except Exception:  # noqa: BLE001 - uncertain begin commit must not be called terminal
+            logger.warning("Execution admission failed for run %s", command.lease_identity.run_id)
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.BLOCKED_UNKNOWN,
+                lease_identity=command.lease_identity,
+                error_code="execution_backend_unavailable",
+                message="Execution admission failed",
+                terminal=False,
+            )
+
+        if not begin_res.success:
+            if begin_res.timed_out:
+                return ExecutionDisposition(
+                    disposition=ExecutionDispositionType.BLOCKED_UNKNOWN,
+                    lease_identity=command.lease_identity,
+                    error_code=begin_res.error_code or "execution_deadline_exceeded",
+                    message="Execution deadline exceeded during begin",
+                    terminal=True,
+                )
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.DENIED,
+                lease_identity=command.lease_identity,
+                error_code=begin_res.error_code or "execution_authority_denied",
+                message="Execution authority denied during begin",
+                # A denial may occur before the owner locks or changes the run.
+                # BeginExecutionResult does not attest a terminal transition.
+                terminal=False,
+            )
+
+        lease = command.lease_identity
+        if (
+            self._data_adapter is not None or self._model_gateway is not None
+        ) and principal is None:
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.DENIED,
+                lease_identity=lease,
+                error_code="execution_authority_denied",
+                message="Verified principal required",
+                terminal=False,
+            )
+        tenant_id = lease.tenant_id
+        workspace_id = lease.workspace_id
+        run_id = str(lease.run_id)
+
+        # 2. Build thread_id and bind lease to checkpointer
+        thread_id = build_thread_id(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            run_id=run_id,
+        )
+        active_saver = self._checkpointer.bind_lease(lease)
+        if self._model_gateway is not None and principal is not None:
+
+            async def current_authority() -> None:
+                await self._state_owner.revalidate_authority(principal)
+
+            active_saver.require_current_authority(current_authority)
+        stager = self._result_stager
+        if self._data_adapter is not None and principal is not None:
+
+            async def stage_result(state: Any) -> dict[str, Any]:
+                assert self._data_adapter is not None
+                return await self._data_adapter.stage(state, principal, lease)
+
+            stager = stage_result
+        caller = self._model_caller
+        if (
+            self._model_gateway is not None
+            and self._model_session_factory is not None
+            and principal is not None
+        ):
+            caller = bind_model_gateway(
+                self._model_gateway, self._model_session_factory, principal, lease
+            )
+        graph = compile_execution_graph(active_saver, model_caller=caller, result_stager=stager)
+
+        # 3. Check for unfinished head to support safe resume (DEC-07 D7-06)
+        config: RunnableConfig = {
+            "configurable": {
+                "thread_id": thread_id,
+                "checkpoint_ns": "",
+                "lease_identity": lease,
+            }
+        }
+        try:
+            head = await active_saver.aget_tuple(config)
+            if head is not None:
+                if self._data_adapter is not None and principal is not None:
+                    trusted = await self._data_adapter.load(command, principal)
+                    durable = head.checkpoint.get("channel_values", {})
+                    # Re-read current protected input and immutable pins even
+                    # when generation is already a durable pending write.
+                    for field in (
+                        "tenant_id",
+                        "workspace_id",
+                        "run_id",
+                        "job_id",
+                        "agent_version_id",
+                        "inputs",
+                        "spec",
+                        "model_config_id",
+                        "requested_provider",
+                        "requested_model",
+                        "settings",
+                    ):
+                        if field in durable and durable[field] != trusted.get(field):
+                            raise ValueError("Checkpoint execution pins differ from trusted input")
+                # Resume from durable state; never replay the original input.
+                input_data: AgentRunState | None = None
+            elif self._data_adapter is not None and principal is not None:
+                input_data = await self._data_adapter.load(command, principal)
+            else:
+                assert self._input_loader is not None
+                input_data = await self._input_loader(command)
+
+            # The v1 overload erases the graph's declared output TypedDict.
+            result_state = cast(
+                AgentRunState, await graph.ainvoke(input_data, config, durability="sync")
+            )
+        except ExecutionCapabilityError as exc:
+            # A verified pre-dispatch input/capability denial has a known
+            # outcome; close it through the fenced owner, without a retry.
+            return await self._state_owner.fail_execution(
+                lease_identity=lease,
+                error_code=exc.error_code,
+                message=exc.message,
+            )
+        except LostLeaseError:
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.LOST_LEASE,
+                lease_identity=lease,
+                error_code="lost_lease",
+                message="Worker lost lease fence",
+                terminal=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - preserve unknown outcome without logging payloads
+            logger.warning("Graph invocation failed for run %s (%s)", run_id, type(exc).__name__)
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.BLOCKED_UNKNOWN,
+                lease_identity=lease,
+                error_code="execution_backend_unavailable",
+                message="Graph execution failed",
+                terminal=False,
+            )
+
+        # 5. Process outcome AFTER ainvoke finishes and checkpoint END is committed
+        if result_state.get("status") == "failed" or result_state.get("error_code"):
+            error_code = result_state.get("error_code") or "execution_failed"
+            error_message = result_state.get("error_message") or "Graph execution failed"
+            return await self._state_owner.fail_execution(
+                lease_identity=lease,
+                error_code=error_code,
+                closed_reason="outcome_unknown"
+                if error_code == "model_outcome_unknown"
+                else "execution_failed",
+                message=error_message,
+            )
+
+        # Result activation requires a verified staged output and settled model
+        # receipt, neither of which can be inferred from graph completion.
+        # Composition may supply the authoritative 07-D finalizer. 07-B has no
+        # permissive default and test fixtures must explicitly provide their own.
+        intent = result_state.get("finalization_intent")
+        if (
+            self._finalizer is not None
+            and result_state.get("status") == "completed"
+            and isinstance(intent, dict)
+            and intent.get("success") is True
+        ):
+            try:
+                disposition = await self._finalizer(command, result_state)
+                if disposition.lease_identity != lease:
+                    raise ValueError("Finalizer disposition belongs to another lease")
+                return disposition
+            except LostLeaseError:
+                return ExecutionDisposition(
+                    disposition=ExecutionDispositionType.LOST_LEASE,
+                    lease_identity=lease,
+                    error_code="lost_lease",
+                    terminal=False,
+                )
+            except Exception:  # noqa: BLE001 - activation outcome requires reconciliation
+                logger.warning("Result finalization failed for run %s", run_id)
+        return ExecutionDisposition(
+            disposition=ExecutionDispositionType.BLOCKED_UNKNOWN,
+            lease_identity=lease,
+            error_code="execution_backend_unavailable",
+            message="Durable result finalization is unavailable",
+            terminal=False,
+        )

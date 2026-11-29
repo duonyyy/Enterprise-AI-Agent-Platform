@@ -40,6 +40,13 @@ class ModelUnavailableError(ModelGatewayError):
         super().__init__("MODEL_UNAVAILABLE", message)
 
 
+class ModelOutcomeUnknownError(ModelGatewayError):
+    """A dispatched request has no safe reusable response."""
+
+    def __init__(self) -> None:
+        super().__init__("MODEL_OUTCOME_UNKNOWN", "Model outcome requires reconciliation")
+
+
 class ModelContextTooLargeError(ModelGatewayError):
     """Requested input exceeds model context allowance."""
 

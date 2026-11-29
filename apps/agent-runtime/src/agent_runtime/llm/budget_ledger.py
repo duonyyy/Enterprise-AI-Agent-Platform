@@ -146,7 +146,7 @@ class PostgresModelBudgetLedger:
                 or existing["model_config_id"] != request.model_config_id
             ):
                 raise IdempotencyConflictError()
-            attempt_id = (
+            attempt_id: UUID = (
                 await session.execute(
                     text(
                         """
@@ -313,7 +313,7 @@ class PostgresModelBudgetLedger:
         )
         if cast(CursorResult[tuple[object, ...]], updated).rowcount != 1:
             raise SettlementConflictError("Reservation dispatch state was lost")
-        return dispatch_token
+        return UUID(str(dispatch_token))
 
     async def settle(
         self,
@@ -349,6 +349,23 @@ class PostgresModelBudgetLedger:
             session, tenant_id=tenant_id, workspace_id=workspace_id, reservation_id=reservation_id
         )
         if reservation["status"] == "settled":
+            bound = (
+                await session.execute(
+                    text("""
+                SELECT id FROM ops.model_attempts WHERE tenant_id=:tenant AND workspace_id=:workspace
+                  AND reservation_id=:reservation AND id=:attempt AND dispatch_token=:token
+            """),
+                    {
+                        "tenant": tenant_id,
+                        "workspace": workspace_id,
+                        "reservation": reservation_id,
+                        "attempt": attempt_id,
+                        "token": dispatch_token,
+                    },
+                )
+            ).scalar_one_or_none()
+            if bound is None:
+                raise SettlementConflictError("Settlement dispatch binding does not match")
             usage = await self._usage_for_reservation(
                 session,
                 tenant_id=tenant_id,
@@ -358,7 +375,10 @@ class PostgresModelBudgetLedger:
             if usage is None or usage["attempt_id"] != attempt_id:
                 raise SettlementConflictError("Reservation was settled by a different attempt")
             return self._usage_record(usage)
-        if reservation["status"] != "dispatched" or cost_usd > reservation["reserved_cost_usd"]:
+        if (
+            reservation["status"] not in {"dispatched", "unknown"}
+            or cost_usd > reservation["reserved_cost_usd"]
+        ):
             raise SettlementConflictError("Reservation cannot be settled with this amount or state")
         attempt = (
             await session.execute(
@@ -367,7 +387,7 @@ class PostgresModelBudgetLedger:
                     SELECT id FROM ops.model_attempts
                     WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id
                       AND id = :attempt_id AND reservation_id = :reservation_id
-                      AND dispatch_token = :dispatch_token AND status = 'dispatched'
+                      AND dispatch_token = :dispatch_token AND status IN ('dispatched', 'unknown')
                     FOR UPDATE
                     """
                 ),
@@ -465,6 +485,51 @@ class PostgresModelBudgetLedger:
         if usage is None:  # pragma: no cover - transactional invariant
             raise SettlementConflictError("Usage receipt disappeared after settlement")
         return self._usage_record(usage)
+
+    async def attach_response_receipt(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: UUID,
+        workspace_id: UUID,
+        reservation_id: UUID,
+        attempt_id: UUID,
+        dispatch_token: UUID,
+        response_ref: str,
+        response_sha256: str,
+        response_size_bytes: int,
+        response_key_id: str,
+    ) -> None:
+        """Attach verified ciphertext to the exact token; caller commits with accounting."""
+        await self._scope(session, tenant_id, workspace_id)
+        result = await session.execute(
+            text(
+                """
+                UPDATE ops.model_attempts
+                SET response_ref = :response_ref, response_sha256 = :response_sha256,
+                    response_size_bytes = :response_size_bytes,
+                    response_schema_version = '1.0', response_key_id = :response_key_id,
+                    response_received_at = COALESCE(response_received_at, now()), updated_at = now()
+                WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id
+                  AND reservation_id = :reservation_id AND id = :attempt_id
+                  AND dispatch_token = :dispatch_token AND status IN ('settled', 'unknown')
+                  AND response_ref IS NULL
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "workspace_id": workspace_id,
+                "reservation_id": reservation_id,
+                "attempt_id": attempt_id,
+                "dispatch_token": dispatch_token,
+                "response_ref": response_ref,
+                "response_sha256": response_sha256,
+                "response_size_bytes": response_size_bytes,
+                "response_key_id": response_key_id,
+            },
+        )
+        if cast(CursorResult[tuple[object, ...]], result).rowcount != 1:
+            raise SettlementConflictError("Receipt cannot be attached to this attempt")
 
     async def mark_unknown(
         self,
@@ -1049,7 +1114,7 @@ class PostgresModelBudgetLedger:
         ).scalar_one_or_none()
         if budget_id is None:
             raise ModelReservationNotFoundError()
-        return budget_id
+        return UUID(str(budget_id))
 
     @staticmethod
     async def _operation_budget_id(
