@@ -8,8 +8,8 @@ import logging
 import os
 import signal
 
-from jobs_worker.invitation_consumer import InvitationOutboxConsumer, parse_bool_env
-from jobs_worker.worker import JobWorker
+from jobs_worker.invitation_consumer import InvitationOutboxConsumer
+from jobs_worker.worker import JobWorker, parse_bool_env
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("jobs_worker")
