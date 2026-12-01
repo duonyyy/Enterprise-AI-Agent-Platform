@@ -546,6 +546,8 @@ class JobWorker:
 
                 # Dedicated heartbeat loop task
                 cancel_heartbeat = asyncio.Event()
+                lease_lost = asyncio.Event()
+                execution_task = asyncio.create_task(self._async_run_executor.execute(command))
 
                 async def _heartbeat_loop() -> None:
                     while not cancel_heartbeat.is_set():
@@ -555,6 +557,8 @@ class JobWorker:
                                 break
                             ok = await asyncio.to_thread(self.extend_lease, job)
                             if not ok:
+                                lease_lost.set()
+                                execution_task.cancel()
                                 logger.warning(
                                     "Heartbeat failed for job %s: lease lost or taken over",
                                     job.id,
@@ -571,6 +575,8 @@ class JobWorker:
                         except asyncio.CancelledError:
                             break
                         except (OSError, RuntimeError, Exception) as exc:  # noqa: BLE001
+                            lease_lost.set()
+                            execution_task.cancel()
                             logger.warning(
                                 "Heartbeat error on job %s (%s)",
                                 job.id,
@@ -583,10 +589,16 @@ class JobWorker:
                                     "error_type": type(exc).__name__,
                                 },
                             )
+                            break
 
                 hb_task = asyncio.create_task(_heartbeat_loop())
                 try:
-                    disposition = await self._async_run_executor.execute(command)
+                    try:
+                        disposition = await execution_task
+                    except asyncio.CancelledError:
+                        if lease_lost.is_set():
+                            return False
+                        raise
                 finally:
                     cancel_heartbeat.set()
                     hb_task.cancel()
@@ -594,6 +606,9 @@ class JobWorker:
                         await hb_task
                     except asyncio.CancelledError:
                         pass
+                    if not execution_task.done():
+                        execution_task.cancel()
+                    await asyncio.gather(execution_task, return_exceptions=True)
 
                 if disposition is None:
                     raise JobExecutionError("Run executor returned None; None is never success")
@@ -705,3 +720,13 @@ class JobWorker:
 
     def stop(self) -> None:
         self._running = False
+
+    async def aclose(self) -> None:
+        """Close pools on the same event loop after active execution has drained."""
+        try:
+            if self._async_run_executor is not None:
+                from agent_runtime.execution_api import close_execution_resources
+
+                await close_execution_resources()
+        finally:
+            self._engine.dispose()

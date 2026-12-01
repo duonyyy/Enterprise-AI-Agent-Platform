@@ -11,10 +11,10 @@ from typing import Literal
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-ExecutionContract = Literal["execution-grant", "execution-state"]
+ExecutionContract = Literal["execution-grant", "execution-state", "run-result"]
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def execution_validator(contract: ExecutionContract) -> Draft202012Validator:
     filename = contract + ".v1.schema.json"
     packaged = importlib.resources.files("agent_contracts").joinpath("schemas/" + filename)

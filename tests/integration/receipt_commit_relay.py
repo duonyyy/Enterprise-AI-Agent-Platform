@@ -16,6 +16,9 @@ class CommitAckRelay(OwnedRelay):
         self.dropped = threading.Event()
         super().__init__(host, port)
 
+    def should_drop(self, source):
+        return self.armed.is_set()
+
     def pipe(self, source, target):
         if source.getpeername() != self.target:
             return super().pipe(source, target)
@@ -34,7 +37,7 @@ class CommitAckRelay(OwnedRelay):
                         break
                     message = bytes(pending[: length + 1])
                     del pending[: length + 1]
-                    if self.armed.is_set() and message == b"C\x00\x00\x00\x0bCOMMIT\x00":
+                    if self.should_drop(source) and message == b"C\x00\x00\x00\x0bCOMMIT\x00":
                         self.armed.clear()
                         self.dropped.set()
                         source.shutdown(socket.SHUT_RDWR)

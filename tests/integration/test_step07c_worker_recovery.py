@@ -59,7 +59,9 @@ def worker_services():
 
 
 class WorkerChild(Child):
-    def __init__(self, packet, database, *, stop="", recover=False):
+    def __init__(
+        self, packet, database, *, stop="", recover=False, script="step07c_worker_fixture.py"
+    ):
         env = {
             **os.environ,
             "FIXTURE_ASYNC_DATABASE": _to_async_pg_url(database["app_url"]),
@@ -78,7 +80,7 @@ class WorkerChild(Child):
         command = [
             sys.executable,
             "-u",
-            str(Path(__file__).with_name("step07c_worker_fixture.py")),
+            str(Path(__file__).with_name(script)),
             "--packet",
             str(packet),
             "--stop",
@@ -138,7 +140,7 @@ class WorkerChild(Child):
             ) from None
 
 
-def seed_worker(database, services, tmp_path, provider):
+def seed_worker(database, services, tmp_path, provider, *, spec_patch=None):
     redis_fixture, minio = services
     fx = _seed_admission_fixture(database["owner_url"], redis_fixture["url"])
     tenant, workspace, user = fx["t_a"], fx["w_a1"], fx["dev_a"]
@@ -153,6 +155,8 @@ def seed_worker(database, services, tmp_path, provider):
         "persona": {"instructions": "Controlled recovery fixture."},
         "limits": {"maxSteps": 1, "maxTotalTokens": 16000},
     }
+    if spec_patch:
+        spec.update(spec_patch)
     with psycopg.connect(database["owner_url"]) as conn:
         agent, model = conn.execute(
             "SELECT agent_id,model_config_id FROM catalog.agent_versions WHERE id=%s",

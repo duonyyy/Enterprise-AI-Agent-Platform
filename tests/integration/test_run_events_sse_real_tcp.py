@@ -280,7 +280,7 @@ def test_g6_c03_c04_c05_real_tcp_sse_lifecycle_catchup_and_reconnect(
         )
 
         schema_raw = json.loads(
-            (ROOT / "contracts/jsonschema/run-event.v1.2.schema.json").read_text(encoding="utf-8")
+            (ROOT / "contracts/jsonschema/run-event.v1.3.schema.json").read_text(encoding="utf-8")
         )
         validator = Draft202012Validator(schema_raw)
 

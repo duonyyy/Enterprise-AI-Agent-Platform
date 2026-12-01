@@ -61,12 +61,15 @@ def main(argv: list[str] | None = None) -> None:
         if job_worker is not None:
 
             async def _run_once_jobs() -> None:
-                job_worker.reclaim_expired_leases()
-                while True:
-                    job = job_worker.lease_next_job()
-                    if job is None:
-                        break
-                    await job_worker.process_job_async(job)
+                try:
+                    job_worker.reclaim_expired_leases()
+                    while True:
+                        job = job_worker.lease_next_job()
+                        if job is None:
+                            break
+                        await job_worker.process_job_async(job)
+                finally:
+                    await job_worker.aclose()
 
             asyncio.run(_run_once_jobs())
         if invitation_consumer is not None:
@@ -96,8 +99,12 @@ def main(argv: list[str] | None = None) -> None:
             tasks.append(job_worker.run_forever())
         if invitation_consumer is not None:
             tasks.append(invitation_consumer.run_forever())
-        if tasks:
-            await asyncio.gather(*tasks)
+        try:
+            if tasks:
+                await asyncio.gather(*tasks)
+        finally:
+            if job_worker is not None:
+                await job_worker.aclose()
 
     try:
         loop.run_until_complete(_run_loops())

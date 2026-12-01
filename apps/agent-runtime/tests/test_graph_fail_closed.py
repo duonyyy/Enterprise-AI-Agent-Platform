@@ -10,7 +10,7 @@ from agent_runtime.application.execution.graph_executor import LangGraphRunExecu
 from agent_runtime.engines.langgraph.graph import create_generate_answer_node
 from agent_runtime.persistence.checkpoint_crypto import CheckpointKeyUnavailableError
 from agent_runtime.persistence.checkpoint_saver import PostgresCheckpointSaver, build_thread_id
-from agent_runtime.persistence.execution_repository import LostLeaseError
+from agent_runtime.persistence.execution_repository import BeginExecutionResult, LostLeaseError
 from platform_common.execution import (
     ExecutionCommand,
     ExecutionDisposition,
@@ -214,8 +214,11 @@ async def test_begin_authority_denial_is_not_assumed_to_have_closed_run():
     owner = SimpleNamespace(
         begin_execution=AsyncMock(
             return_value=(
-                SimpleNamespace(
-                    success=False, timed_out=False, error_code="execution_authority_denied"
+                BeginExecutionResult(
+                    success=False,
+                    started=False,
+                    timed_out=False,
+                    error_code="execution_authority_denied",
                 ),
                 None,
                 None,

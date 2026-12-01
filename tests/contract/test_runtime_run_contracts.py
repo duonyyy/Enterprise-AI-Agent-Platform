@@ -34,7 +34,7 @@ def test_runtime_openapi_preserves_canonical_routes_and_idempotency_bounds() -> 
     assert "/v1/runs/{run_id}" in spec["paths"]
     assert "/v1/runs/{run_id}/cancel" in spec["paths"]
     assert "/internal/v1/runs/{run_id}/resume" in spec["paths"]
-    assert spec["info"]["version"] == "2.3.0"
+    assert spec["info"]["version"] == "2.4.0"
     cancel_op = spec["paths"]["/v1/runs/{run_id}/cancel"]["post"]
     assert "200" in cancel_op["responses"]
     assert "409" in cancel_op["responses"]

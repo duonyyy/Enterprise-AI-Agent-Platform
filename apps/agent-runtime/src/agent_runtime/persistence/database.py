@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from platform_common.rls import set_rls_context
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -31,6 +32,15 @@ _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
+async def close_database() -> None:
+    """Dispose process-owned connections after active requests/workers drain."""
+    global _engine, _session_factory
+    engine, _engine = _engine, None
+    _session_factory = None
+    if engine is not None:
+        await engine.dispose()
+
+
 def get_engine(settings: RuntimeSettings | None = None) -> AsyncEngine:
     global _engine, _session_factory
     if _engine is not None:
@@ -42,8 +52,16 @@ def get_engine(settings: RuntimeSettings | None = None) -> AsyncEngine:
     ):
         raise RuntimeDatabaseUnavailable("A PostgreSQL DATABASE_URL is required")
 
+    # The worker shares its synchronous psycopg DSN with this async facade.
+    # Use the pinned asyncpg driver, also on Windows' ProactorEventLoop.
+    url = make_url(active_settings.database_url).set(drivername="postgresql+asyncpg")
+    if "sslmode" in url.query:
+        sslmode = url.query["sslmode"]
+        if not isinstance(sslmode, str):
+            raise RuntimeDatabaseUnavailable("A single PostgreSQL sslmode is required")
+        url = url.update_query_dict({"ssl": sslmode}).difference_update_query(["sslmode"])
     _engine = create_async_engine(
-        active_settings.database_url,
+        url,
         pool_pre_ping=True,
         pool_recycle=300,
     )

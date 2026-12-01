@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Final, cast
 from uuid import UUID
 
+from platform_common.event_bus import PostgresOutboxEventBus
 from platform_common.execution import LeaseIdentity
 from sqlalchemy import CursorResult, RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,6 +72,9 @@ class BeginExecutionResult:
 
     success: bool
     started: bool
+    terminal: bool = False
+    terminal_event: RunEventDTO | None = None
+    started_event: RunEventDTO | None = None
     timed_out: bool = False
     error_code: str | None = None
     authority_ciphertext: bytes | None = None
@@ -395,7 +399,7 @@ class ExecutionRepository:
         if job_row is None:
             raise LostLeaseError("Job not found in scope")
 
-        db_now: datetime = run_row["db_now"]
+        db_now: datetime = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
         if not is_lease_fence_valid(
             job_row,
             worker_id=worker_id,
@@ -449,13 +453,52 @@ class ExecutionRepository:
             MIN_EXECUTION_WALL_TIME_SECONDS,
             min(max_wall_time_seconds, MAX_EXECUTION_WALL_TIME_SECONDS),
         )
+        started_event: RunEventDTO | None = None
         if run_row["status"] == "queued":
+            spec_limits: object = (
+                await session.execute(
+                    text("""
+                SELECT v.frozen_spec->'limits' FROM catalog.agent_versions v
+                JOIN runtime.runs r ON (r.tenant_id,r.workspace_id,r.agent_version_id)=
+                    (v.tenant_id,v.workspace_id,v.id)
+                WHERE r.tenant_id=:tenant_id AND r.workspace_id=:workspace_id AND r.id=:run_id
+            """),
+                    {"tenant_id": t_uuid, "workspace_id": w_uuid, "run_id": r_uuid},
+                )
+            ).scalar_one()
+            wall: object = (
+                spec_limits.get("maxWallTimeSeconds", max_wall_time_seconds)
+                if isinstance(spec_limits, dict)
+                else max_wall_time_seconds
+                if spec_limits is None
+                else None
+            )
+            if type(wall) is not int or wall < MIN_EXECUTION_WALL_TIME_SECONDS:
+                event = await self.fail_execution(
+                    session,
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
+                    run_id=run_id,
+                    job_id=job_id,
+                    worker_id=worker_id,
+                    lease_token=lease_token,
+                    attempt=attempt,
+                    error_code="invalid_execution_input",
+                )
+                return BeginExecutionResult(
+                    success=False,
+                    started=False,
+                    terminal=True,
+                    terminal_event=event,
+                    error_code="invalid_execution_input",
+                )
+            effective_wall_time = min(wall, MAX_EXECUTION_WALL_TIME_SECONDS)
             await session.execute(
                 text("""
                     UPDATE runtime.runs
                     SET status = 'running',
-                        started_at = clock_timestamp(),
-                        execution_deadline_at = clock_timestamp() + make_interval(secs => :wall_time)
+                        started_at = CAST(:started AS timestamptz),
+                        execution_deadline_at = CAST(:started AS timestamptz) + make_interval(secs => :wall_time)
                     WHERE tenant_id = :tenant_id
                       AND workspace_id = :workspace_id
                       AND id = :run_id
@@ -465,10 +508,11 @@ class ExecutionRepository:
                     "workspace_id": w_uuid,
                     "run_id": r_uuid,
                     "wall_time": effective_wall_time,
+                    "started": db_now,
                 },
             )
             # Append run.started event
-            await self._event_repo.append_run_event(
+            started_event = await self._event_repo.append_run_event(
                 session,
                 tenant_id=str(t_uuid),
                 workspace_id=str(w_uuid),
@@ -477,10 +521,28 @@ class ExecutionRepository:
                 data={"status": "running"},
                 trace_id=run_row["trace_id"],
             )
+            await session.execute(
+                text("""
+                INSERT INTO governance.audit_events (tenant_id,workspace_id,actor_subject,action,
+                    resource_type,resource_id,outcome,trace_id,details_redacted)
+                VALUES (:tenant,:workspace,'system:run-executor','run.started','run',:run,
+                        'succeeded',:trace,CAST(:details AS jsonb))
+            """),
+                {
+                    "tenant": t_uuid,
+                    "workspace": w_uuid,
+                    "run": str(r_uuid),
+                    "trace": run_row["trace_id"],
+                    "details": json.dumps(
+                        {"status": "running", "sequence": started_event.sequence}
+                    ),
+                },
+            )
 
         return BeginExecutionResult(
             success=True,
             started=True,
+            started_event=started_event,
             authority_ciphertext=run_row["execution_authority_ciphertext"],
             authority_key_id=run_row["execution_authority_key_id"],
             authority_expires_at=run_row["authority_expires_at"],
@@ -504,11 +566,18 @@ class ExecutionRepository:
             text("""
                 UPDATE runtime.runs
                 SET status = 'timed_out',
-                    error_code = 'execution_deadline_exceeded',
+                    error_code = :error_code,
                     finished_at = clock_timestamp()
                 WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id
             """),
-            {"tenant_id": tenant_id, "workspace_id": workspace_id, "run_id": run_id},
+            {
+                "tenant_id": tenant_id,
+                "workspace_id": workspace_id,
+                "run_id": run_id,
+                "error_code": "execution_deadline_exceeded"
+                if reason_code == "execution_deadline_exceeded"
+                else None,
+            },
         )
         await session.execute(
             text("""
@@ -527,13 +596,39 @@ class ExecutionRepository:
                 "closed_reason": job_closed_reason,
             },
         )
-        await self._event_repo.append_run_event(
+        event = await self._event_repo.append_run_event(
             session,
             tenant_id=str(tenant_id),
             workspace_id=str(workspace_id),
             run_id=str(run_id),
             event_type="run.timed_out",
             data={"status": "timed_out", "reasonCode": reason_code},
+        )
+        await session.execute(
+            text("""
+            INSERT INTO governance.audit_events (tenant_id,workspace_id,actor_subject,action,
+                resource_type,resource_id,outcome,details_redacted)
+            VALUES (:tenant,:workspace,'system:run-executor','run.timed_out','run',:run,
+                    'succeeded',CAST(:details AS jsonb))
+        """),
+            {
+                "tenant": tenant_id,
+                "workspace": workspace_id,
+                "run": str(run_id),
+                "details": json.dumps(
+                    {"status": "timed_out", "reasonCode": reason_code, "sequence": event.sequence}
+                ),
+            },
+        )
+        await PostgresOutboxEventBus(lambda: session).publish_in_transaction(
+            session,
+            OUTBOX_RUN_EVENTS_TOPIC,
+            f"{tenant_id}:{workspace_id}",
+            event.to_wire_envelope(),
+            aggregate_type="run",
+            aggregate_id=str(run_id),
+            event_id=event.eventId,
+            set_rls=False,
         )
 
     async def complete_execution(
@@ -547,7 +642,7 @@ class ExecutionRepository:
         worker_id: str,
         lease_token: str,
         attempt: int,
-    ) -> RunEventDTO:
+    ) -> RunEventDTO | None:
         """Lock order: iam.workspaces SHARE -> runtime.runs FOR UPDATE -> runtime.jobs FOR UPDATE."""
         t_uuid = UUID(tenant_id)
         w_uuid = UUID(workspace_id)
@@ -568,7 +663,7 @@ class ExecutionRepository:
             (
                 await session.execute(
                     text(
-                        "SELECT id, status, trace_id FROM runtime.runs WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id FOR UPDATE"
+                        "SELECT id, status, trace_id, started_at, execution_deadline_at FROM runtime.runs WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id FOR UPDATE"
                     ),
                     {"tenant_id": t_uuid, "workspace_id": w_uuid, "run_id": r_uuid},
                 )
@@ -600,14 +695,32 @@ class ExecutionRepository:
         if job_row is None:
             raise LostLeaseError("Job not found")
 
+        db_now: datetime = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
         if not is_lease_fence_valid(
             job_row,
             worker_id=worker_id,
             lease_token=lt_uuid,
             attempt=attempt,
-            db_now=job_row["now"],
+            db_now=db_now,
         ):
             raise LostLeaseError("Lost lease fence before complete")
+
+        if run_row["status"] != "running":
+            raise LostLeaseError("Completion requires an active running run")
+        if (
+            run_row["execution_deadline_at"] is not None
+            and db_now >= run_row["execution_deadline_at"]
+        ):
+            await self._close_timed_out(
+                session,
+                tenant_id=t_uuid,
+                workspace_id=w_uuid,
+                run_id=r_uuid,
+                job_id=j_uuid,
+                reason_code="execution_deadline_exceeded",
+                job_closed_reason="execution_timed_out",
+            )
+            return None
 
         await session.execute(
             text("""
@@ -796,6 +909,7 @@ class ExecutionRepository:
         attempt: int,
         delay_seconds: float,
         max_attempts: int = 3,
+        outbox_publisher: OutboxPublisherPort | None = None,
     ) -> bool:
         """Schedule job retry if attempt < max_attempts; if exhausted, fail run and mark job dead."""
         t_uuid = UUID(tenant_id)
@@ -849,51 +963,39 @@ class ExecutionRepository:
         if job_row is None:
             raise LostLeaseError("Job not found")
 
+        db_now: datetime = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
         if not is_lease_fence_valid(
             job_row,
             worker_id=worker_id,
             lease_token=lt_uuid,
             attempt=attempt,
-            db_now=job_row["now"],
+            db_now=db_now,
         ):
             raise LostLeaseError("Lost lease fence before retry")
 
         if attempt >= max_attempts:
-            # Exhausted!
-            await session.execute(
-                text("""
-                    UPDATE runtime.runs
-                    SET status = 'failed',
-                        error_code = 'attempts_exhausted',
-                        finished_at = clock_timestamp()
-                    WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id
-                """),
-                {"tenant_id": t_uuid, "workspace_id": w_uuid, "run_id": r_uuid},
-            )
-            await session.execute(
-                text("""
-                    UPDATE runtime.jobs
-                    SET status = 'dead',
-                        closed_reason = 'attempts_exhausted',
-                        leased_by = NULL,
-                        lease_token = NULL,
-                        leased_until = NULL
-                    WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :job_id
-                """),
-                {"tenant_id": t_uuid, "workspace_id": w_uuid, "job_id": j_uuid},
-            )
-            await self._event_repo.append_run_event(
+            event = await self.fail_execution(
                 session,
-                tenant_id=str(t_uuid),
-                workspace_id=str(w_uuid),
-                run_id=str(r_uuid),
-                event_type="run.failed",
-                data={
-                    "status": "failed",
-                    "errorCode": "run_failed",
-                    "metadata": {"run": {"error_code": "attempts_exhausted"}},
-                },
-                trace_id=run_row["trace_id"],
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                job_id=job_id,
+                run_id=run_id,
+                worker_id=worker_id,
+                lease_token=lease_token,
+                attempt=attempt,
+                error_code="attempts_exhausted",
+                closed_reason="attempts_exhausted",
+            )
+            bus = outbox_publisher or PostgresOutboxEventBus(lambda: session)
+            await bus.publish_in_transaction(
+                session,
+                OUTBOX_RUN_EVENTS_TOPIC,
+                f"{tenant_id}:{workspace_id}",
+                event.to_wire_envelope(),
+                aggregate_type="run",
+                aggregate_id=run_id,
+                event_id=event.eventId,
+                set_rls=False,
             )
             return False
 

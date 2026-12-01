@@ -84,6 +84,10 @@ def _projection_sql() -> str:
                 COALESCE(redacted_payload->'executionAvailable', redacted_payload->'execution_available') = 'false'::jsonb
                 AND COALESCE(redacted_payload->'availabilityReason', redacted_payload->'availability_reason') = '"no_executor_configured"'::jsonb
                 THEN 'no_executor_configured' END""")
+        if kind == "run.timed_out":
+            pairs.append(
+                "'reasonCode', CASE WHEN redacted_payload->>'reasonCode' = 'execution_deadline_exceeded' THEN 'execution_deadline_exceeded' ELSE 'queue_deadline_exceeded' END"
+            )
         condition = (
             "event_type IN ('run.queued', 'run.created')"
             if kind == "run.queued"

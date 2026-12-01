@@ -1122,13 +1122,13 @@ def test_06b_happy_path_no_executor_worker_guard_and_api_restart(
                     "SELECT id, created_at FROM runtime.run_events WHERE run_id = %s", (run_id,)
                 ).fetchone()
                 queued_schema = json.loads(
-                    (ROOT / "contracts/jsonschema/run-event.v1.2.schema.json").read_text(
+                    (ROOT / "contracts/jsonschema/run-event.v1.3.schema.json").read_text(
                         encoding="utf-8"
                     )
                 )
                 Draft202012Validator(queued_schema).validate(
                     {
-                        "schemaVersion": "1.2",
+                        "schemaVersion": "1.3",
                         "eventId": str(event_row[0]),
                         "runId": run_id,
                         "workspaceId": fx["w_a1"],

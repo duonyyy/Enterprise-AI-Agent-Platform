@@ -254,7 +254,7 @@ def test_openapi_spec_version_routes_and_schemas_match_requirements() -> None:
     spec = yaml.safe_load(
         (ROOT / "contracts" / "openapi" / "runtime-api.openapi.yaml").read_text(encoding="utf-8")
     )
-    assert spec["info"]["version"] in ("2.2.0", "2.3.0")
+    assert spec["info"]["version"] == "2.4.0"
     assert "/v1/runs/{run_id}/history" in spec["paths"]
     assert "/v1/runs/{run_id}/events" in spec["paths"]
 

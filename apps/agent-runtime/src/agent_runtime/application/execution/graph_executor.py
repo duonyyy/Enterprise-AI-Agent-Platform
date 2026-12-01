@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from langchain_core.runnables import RunnableConfig
 from platform_common.execution import (
@@ -12,12 +13,15 @@ from platform_common.execution import (
     ExecutionCommand,
     ExecutionDisposition,
     ExecutionDispositionType,
+    LeaseIdentity,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agent_runtime.application.execution.data_adapter import ExecutionDataAdapter
 from agent_runtime.application.execution.model_adapter import bind_model_gateway
+from agent_runtime.application.execution.result_finalizer import ResultFinalizer
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
+from agent_runtime.auth import RuntimePrincipal, RuntimeStreamAuthError
 from agent_runtime.engines.langgraph.context import ExecutionCapabilityError
 from agent_runtime.engines.langgraph.graph import (
     ModelCaller,
@@ -34,6 +38,7 @@ from agent_runtime.persistence.execution_repository import LostLeaseError
 from agent_runtime.settings import RuntimeSettings, get_settings
 
 logger = logging.getLogger(__name__)
+ResultT = TypeVar("ResultT")
 ExecutionInputLoader = Callable[[ExecutionCommand], Awaitable[AgentRunState]]
 ExecutionFinalizer = Callable[[ExecutionCommand, AgentRunState], Awaitable[ExecutionDisposition]]
 
@@ -50,6 +55,7 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         input_loader: ExecutionInputLoader | None = None,
         result_stager: ResultStager | None = None,
         finalizer: ExecutionFinalizer | None = None,
+        result_finalizer: ResultFinalizer | None = None,
         data_adapter: ExecutionDataAdapter | None = None,
         model_gateway: ModelGateway | None = None,
         model_session_factory: async_sessionmaker[AsyncSession] | None = None,
@@ -61,10 +67,56 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         self._input_loader = input_loader
         self._result_stager = result_stager
         self._finalizer = finalizer
+        self._result_finalizer = result_finalizer
         self._data_adapter = data_adapter
         self._model_gateway = model_gateway
         self._model_session_factory = model_session_factory
         self._settings = settings or get_settings()
+
+    async def _supervised(
+        self,
+        invocation: Awaitable[ResultT],
+        principal: RuntimePrincipal,
+        lease: LeaseIdentity,
+    ) -> ResultT:
+        async def invoke() -> ResultT:
+            return await invocation
+
+        async def monitor() -> None:
+            while True:
+                await asyncio.sleep(self._settings.run_supervision_interval_seconds)
+                try:
+                    async with asyncio.timeout(
+                        self._settings.run_supervision_lookup_timeout_seconds
+                    ):
+                        if not await self._state_owner.supervise_execution(lease, principal):
+                            raise LostLeaseError("Execution no longer active")
+                except RuntimeStreamAuthError:
+                    # The model may already have accepted the request. Its
+                    # durable receipt/accounting remains owned by Gateway05.
+                    raise LostLeaseError("Execution authority revoked") from None
+
+        work = asyncio.create_task(invoke())
+        supervisor = asyncio.create_task(monitor())
+        interrupted: LostLeaseError | TimeoutError | None = None
+        try:
+            done, _ = await asyncio.wait((work, supervisor), return_when=asyncio.FIRST_COMPLETED)
+            if work in done:
+                return await work
+            await supervisor
+            raise LostLeaseError("Execution supervision stopped")
+        except (LostLeaseError, TimeoutError) as exc:
+            interrupted = exc
+        finally:
+            for task in (work, supervisor):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(work, supervisor, return_exceptions=True)
+        # Release the cancelled task's PG locks before attempting a due-timeout
+        # closure. A stale lease cannot write this transition.
+        async with asyncio.timeout(self._settings.run_supervision_lookup_timeout_seconds):
+            await self._state_owner.expire_execution_if_due(lease)
+        raise LostLeaseError("Execution no longer active") from interrupted
 
     async def execute(self, command: ExecutionCommand) -> ExecutionDisposition:
         """Execute run lifecycle transition under active lease fencing.
@@ -126,9 +178,8 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                 lease_identity=command.lease_identity,
                 error_code=begin_res.error_code or "execution_authority_denied",
                 message="Execution authority denied during begin",
-                # A denial may occur before the owner locks or changes the run.
-                # BeginExecutionResult does not attest a terminal transition.
-                terminal=False,
+                # Only a committed, explicit begin outcome attests closure.
+                terminal=begin_res.terminal,
             )
 
         lease = command.lease_identity
@@ -218,8 +269,13 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                 input_data = await self._input_loader(command)
 
             # The v1 overload erases the graph's declared output TypedDict.
-            result_state = cast(
-                AgentRunState, await graph.ainvoke(input_data, config, durability="sync")
+            invocation = cast(
+                Awaitable[AgentRunState], graph.ainvoke(input_data, config, durability="sync")
+            )
+            result_state = (
+                await self._supervised(invocation, principal, lease)
+                if self._result_finalizer is not None and principal is not None
+                else await invocation
             )
         except ExecutionCapabilityError as exc:
             # A verified pre-dispatch input/capability denial has a known
@@ -266,13 +322,25 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         # permissive default and test fixtures must explicitly provide their own.
         intent = result_state.get("finalization_intent")
         if (
-            self._finalizer is not None
+            (self._finalizer is not None or self._result_finalizer is not None)
             and result_state.get("status") == "completed"
             and isinstance(intent, dict)
             and intent.get("success") is True
         ):
             try:
-                disposition = await self._finalizer(command, result_state)
+                if self._result_finalizer is not None:
+                    if principal is None:
+                        raise ValueError("Verified principal required for result finalization")
+                    disposition = await self._supervised(
+                        self._result_finalizer.finalize(
+                            command, result_state, principal, active_saver
+                        ),
+                        principal,
+                        lease,
+                    )
+                else:
+                    assert self._finalizer is not None
+                    disposition = await self._finalizer(command, result_state)
                 if disposition.lease_identity != lease:
                     raise ValueError("Finalizer disposition belongs to another lease")
                 return disposition
@@ -283,8 +351,10 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                     error_code="lost_lease",
                     terminal=False,
                 )
-            except Exception:  # noqa: BLE001 - activation outcome requires reconciliation
-                logger.warning("Result finalization failed for run %s", run_id)
+            except Exception as exc:  # noqa: BLE001 - activation outcome requires reconciliation
+                logger.warning(
+                    "Result finalization failed for run %s (%s)", run_id, type(exc).__name__
+                )
         return ExecutionDisposition(
             disposition=ExecutionDispositionType.BLOCKED_UNKNOWN,
             lease_identity=lease,

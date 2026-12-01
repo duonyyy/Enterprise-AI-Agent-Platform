@@ -10,6 +10,7 @@ from agent_runtime.api.runs import build_run_admission_service
 from agent_runtime.api.runs import router as runs_router
 from agent_runtime.auth import close_shared_parent_session_verifier
 from agent_runtime.llm.composition import model_gateway_resources
+from agent_runtime.persistence.database import close_database
 from agent_runtime.persistence.object_store import create_object_store
 from agent_runtime.settings import get_settings
 
@@ -36,9 +37,10 @@ async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         app_instance.state.object_store = None
         await object_store.aclose()
         close_shared_parent_session_verifier()
+        await close_database()
 
 
-app = FastAPI(title="Agent Execution Runtime v2.3", version="2.3.0", lifespan=lifespan)
+app = FastAPI(title="Agent Execution Runtime v2.4", version="2.4.0", lifespan=lifespan)
 
 app.include_router(health_router)
 app.include_router(runs_router)

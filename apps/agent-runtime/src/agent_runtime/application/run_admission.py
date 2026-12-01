@@ -10,7 +10,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from agent_contracts.manifest import CanonicalizationError, canonicalize_json
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agent_runtime.application.run_events import RunEventDTO
 
@@ -22,6 +22,26 @@ INITIAL_RUN_STATUS = "queued"
 DEFAULT_ADMISSION_EVENT_TYPE = "run.queued"
 ADMISSION_EVENT_SCHEMA_VERSION = "1.1"
 OUTBOX_RUN_EVENTS_TOPIC = "runtime.run.events"
+RUN_EXECUTION_ERROR_CODES = frozenset(
+    {
+        "execution_capability_unsupported",
+        "invalid_execution_input",
+        "execution_authority_denied",
+        "model_policy_denied",
+        "context_budget_exceeded",
+        "token_budget_exceeded",
+        "model_outcome_unknown",
+        "model_response_invalid",
+        "model_output_truncated",
+        "model_tool_call_unsupported",
+        "execution_backend_unavailable",
+        "checkpoint_incompatible",
+        "checkpoint_corrupt",
+        "checkpoint_limit_exceeded",
+        "attempts_exhausted",
+        "execution_deadline_exceeded",
+    }
+)
 
 
 class AdmissionWriteStage(StrEnum):
@@ -143,7 +163,17 @@ class RunMetadataResponseDTO(BaseModel):
     created_at: str | None
     queue_expires_at: str | None = None
     execution_deadline_at: str | None = None
-    error_code: str | None = None
+    error_code: str | None = Field(
+        default=None, json_schema_extra={"enum": [*sorted(RUN_EXECUTION_ERROR_CODES), None]}
+    )
+    result_available: bool = False
+
+    @field_validator("error_code")
+    @classmethod
+    def validate_error_code(cls, value: str | None) -> str | None:
+        if value is not None and value not in RUN_EXECUTION_ERROR_CODES:
+            raise ValueError("Invalid execution error code")
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +235,7 @@ class AdmittedRunMetadata:
     queue_expires_at: datetime | None = None
     execution_deadline_at: datetime | None = None
     error_code: str | None = None
+    result_available: bool = False
 
 
 def validate_idempotency_key(raw_key: str | None) -> str:

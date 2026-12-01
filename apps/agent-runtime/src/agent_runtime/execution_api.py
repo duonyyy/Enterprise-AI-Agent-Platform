@@ -33,8 +33,11 @@ from agent_runtime.application.execution.graph_executor import (
     ExecutionInputLoader,
     LangGraphRunExecutor,
 )
+from agent_runtime.application.execution.result_finalizer import ResultFinalizer
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
 from agent_runtime.application.run_data_service import RunDataService
+from agent_runtime.application.run_result_service import RunResultService
+from agent_runtime.auth import close_shared_parent_session_verifier
 from agent_runtime.engines.langgraph.graph import (
     ModelCaller,
     ResultStager,
@@ -49,7 +52,7 @@ from agent_runtime.persistence.checkpoint_saver import (
     build_thread_id,
     parse_thread_id,
 )
-from agent_runtime.persistence.database import get_session_factory, scoped_session
+from agent_runtime.persistence.database import close_database, get_session_factory, scoped_session
 from agent_runtime.persistence.execution_repository import (
     ClaimedJobRecord,
     ExecutionRepository,
@@ -60,6 +63,12 @@ from agent_runtime.persistence.object_store import create_object_store
 from agent_runtime.settings import RuntimeSettings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+async def close_execution_resources() -> None:
+    """Release process-owned pools after the worker has drained execution."""
+    close_shared_parent_session_verifier()
+    await close_database()
 
 
 async def reclaim_run_leases(tenant_id: str, workspace_id: str, database_url: str) -> int:
@@ -174,6 +183,7 @@ def create_langgraph_executor(
     input_loader: ExecutionInputLoader | None = None,
     result_stager: ResultStager | None = None,
     finalizer: ExecutionFinalizer | None = None,
+    result_finalizer: ResultFinalizer | None = None,
     data_adapter: ExecutionDataAdapter | None = None,
     model_gateway: ModelGateway | None = None,
     model_session_factory: async_sessionmaker[AsyncSession] | None = None,
@@ -191,6 +201,7 @@ def create_langgraph_executor(
         input_loader=input_loader,
         result_stager=result_stager,
         finalizer=finalizer,
+        result_finalizer=result_finalizer,
         data_adapter=data_adapter,
         model_gateway=model_gateway,
         model_session_factory=model_session_factory,
@@ -236,7 +247,9 @@ class ReceiptWorkerExecutor:
             async with model_gateway_resources(
                 settings, response_store=receipts, session_factory=get_session_factory()
             ) as gateway:
+                owner = create_execution_state_owner(settings)
                 executor = create_langgraph_executor(
+                    state_owner=owner,
                     settings=settings,
                     checkpointer=PostgresCheckpointSaver(
                         key_resolver=keys, primary_key_id=settings.run_execution_key_id
@@ -246,6 +259,16 @@ class ReceiptWorkerExecutor:
                     data_adapter=ExecutionDataAdapter(
                         RunDataService(object_store=objects, bucket=settings.s3_bucket),
                         scoped_session,
+                    ),
+                    result_finalizer=ResultFinalizer(
+                        owner=owner,
+                        receipts=receipts,
+                        results=RunResultService(
+                            session_factory=scoped_session,
+                            object_store=objects,
+                            bucket=settings.s3_bucket,
+                            settings=settings,
+                        ),
                     ),
                 )
                 return await executor.execute(command)
@@ -279,6 +302,7 @@ __all__ = [
     "SentinelRunExecutor",
     "build_execution_graph",
     "build_thread_id",
+    "close_execution_resources",
     "compile_execution_graph",
     "create_execution_state_owner",
     "create_langgraph_executor",
