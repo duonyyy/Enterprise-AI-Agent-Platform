@@ -173,7 +173,8 @@ class RunLifecycleRepository:
                         """
                         SELECT id, agent_version_id, conversation_id, initiated_by, status,
                                request_sha256, input_ref, input_sha256, input_size_bytes,
-                               created_at, queue_expires_at, finished_at, trace_id, next_event_seq
+                               created_at, queue_expires_at, finished_at, trace_id, next_event_seq,
+                               started_at, execution_deadline_at
                         FROM runtime.runs
                         WHERE tenant_id = :tenant_id
                           AND workspace_id = :workspace_id
@@ -221,10 +222,10 @@ class RunLifecycleRepository:
             )
 
         # 4. In-flight state check: 409 conflict
-        if status in ("running", "waiting_approval"):
+        if status == "waiting_approval":
             raise RunLifecycleConflictError(
-                f"Run '{run_id}' is currently executing and cannot be cancelled before worker lease termination",
-                code="run_in_flight",
+                "Legacy approval execution is unsupported",
+                code="execution_capability_unsupported",
             )
 
         # 5. Canonical vs legacy receipt check
@@ -258,14 +259,6 @@ class RunLifecycleRepository:
             .all()
         )
 
-        # Check for leased jobs
-        for j in job_rows:
-            if j["status"] == "leased":
-                raise RunLifecycleConflictError(
-                    f"Run job '{j['id']}' is leased by a worker; in-flight cancellation is deferred to step 07",
-                    code="run_in_flight",
-                )
-
         # Canonical queued run requires exactly one queued run job
         run_jobs = [j for j in job_rows if j["job_type"] == "run"]
         if len(run_jobs) != 1:
@@ -275,7 +268,7 @@ class RunLifecycleRepository:
             )
 
         target_job = run_jobs[0]
-        if target_job["status"] != "queued":
+        if target_job["status"] not in ("queued", "leased"):
             raise RunLifecycleUnavailableError(
                 f"Run job '{target_job['id']}' is in state '{target_job['status']}'; expected 'queued'",
                 code="run_state_inconsistent",
@@ -296,7 +289,19 @@ class RunLifecycleRepository:
 
         queue_expires_at = run_row["queue_expires_at"]
         disposition: RunDisposition
-        if queue_expires_at is None or now_ts < queue_expires_at:
+        execution_deadline = run_row["execution_deadline_at"]
+        started = run_row["started_at"] is not None
+        if started and execution_deadline is None:
+            raise RunLifecycleUnavailableError(
+                "Execution deadline missing", code="run_state_inconsistent"
+            )
+        if started and now_ts >= execution_deadline:
+            target_status = "timed_out"
+            closed_reason = "execution_timed_out"
+            event_type = "run.timed_out"
+            reason_code = "execution_deadline_exceeded"
+            disposition = "execution_expired"
+        elif started or queue_expires_at is None or now_ts < queue_expires_at:
             target_status = "cancelled"
             closed_reason = "run_cancelled"
             event_type = "run.cancelled"
@@ -309,7 +314,7 @@ class RunLifecycleRepository:
             reason_code = "queue_deadline_exceeded"
             disposition = "queue_expired"
 
-        if is_system_maintenance and disposition != "queue_expired":
+        if is_system_maintenance and disposition not in ("queue_expired", "execution_expired"):
             raise RunLifecycleConflictError("Queue deadline has not elapsed", code="not_expired")
         if dry_run:
             if not is_system_maintenance:
@@ -323,16 +328,20 @@ class RunLifecycleRepository:
             text("""
                 UPDATE runtime.runs
                 SET status = :target_status,
-                    finished_at = :finished_at
+                    finished_at = :finished_at,
+                    error_code = :error_code
                 WHERE tenant_id = :tenant_id
                   AND workspace_id = :workspace_id
                   AND id = :run_id
-                  AND status = 'queued'
+                  AND status IN ('queued','running')
                 RETURNING id
             """),
             {
                 "target_status": target_status,
                 "finished_at": now_ts,
+                "error_code": "execution_deadline_exceeded"
+                if disposition == "execution_expired"
+                else None,
                 "tenant_id": t_uuid,
                 "workspace_id": w_uuid,
                 "run_id": r_uuid,
@@ -351,11 +360,12 @@ class RunLifecycleRepository:
                 SET status = 'dead',
                     closed_reason = :closed_reason,
                     leased_until = NULL,
-                    leased_by = NULL
+                    leased_by = NULL,
+                    lease_token = NULL
                 WHERE tenant_id = :tenant_id
                   AND workspace_id = :workspace_id
                   AND id = :job_id
-                  AND status = 'queued'
+                  AND status IN ('queued','leased')
                 RETURNING id
             """),
             {

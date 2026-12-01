@@ -530,7 +530,7 @@ def test_g6_d03_cancel_vs_claim_race_and_late_writer_fencing(
     redis_cluster: dict[str, Any],
     tmp_path: Path,
 ) -> None:
-    """G6-D03: Concurrency barrier: leased/running cancel yields 409 run_in_flight; cancelled run is unclaimable; late writer CAS fails."""
+    """07-D supersedes G6-D03 in-flight denial: cancel invalidates leases; late CAS fails."""
     owner_url = migrated_database["owner_url"]
     app_url = migrated_database["app_url"]
     fx = _seed_cancel_fixture(owner_url, redis_cluster["url"])
@@ -548,7 +548,7 @@ def test_g6_d03_cancel_vs_claim_race_and_late_writer_fencing(
             async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
                 base_url = f"http://127.0.0.1:{port}"
 
-                # Case A1: Job already leased -> cancel fails closed with 409 run_in_flight
+                # Case A1: 07-D closes a leased canonical run and invalidates its fence.
                 resp_a = await client.post(
                     f"{base_url}/v1/runs",
                     headers={
@@ -565,7 +565,7 @@ def test_g6_d03_cancel_vs_claim_race_and_late_writer_fencing(
 
                 with psycopg.connect(owner_url) as conn:
                     conn.execute(
-                        "UPDATE runtime.jobs SET status = 'leased', leased_by = 'worker-1', leased_until = now() + interval '10 minutes' WHERE run_id = %s",
+                        "UPDATE runtime.jobs SET status = 'leased', leased_by = 'worker-1', lease_token=gen_random_uuid(), leased_until = now() + interval '10 minutes' WHERE run_id = %s",
                         (run_a_id,),
                     )
 
@@ -574,22 +574,53 @@ def test_g6_d03_cancel_vs_claim_race_and_late_writer_fencing(
                     headers={"Authorization": f"Bearer {fx['tok_dev_a']}"},
                     json={},
                 )
-                assert cancel_leased.status_code == 409
-                assert cancel_leased.json()["detail"]["code"] == "run_in_flight"
+                assert cancel_leased.status_code == 200
+                assert cancel_leased.json()["status"] == "cancelled"
+                assert cancel_leased.json()["changed"] is True
+                with psycopg.connect(owner_url) as conn:
+                    assert conn.execute(
+                        "SELECT status,lease_token,leased_until,leased_by FROM runtime.jobs WHERE run_id=%s",
+                        (run_a_id,),
+                    ).fetchone() == ("dead", None, None, None)
 
-                # Case A2: Run already running -> cancel fails closed with 409 run_in_flight
+                # Case A2: use a distinct run; never resurrect the cancelled terminal.
+                resp_running = await client.post(
+                    f"{base_url}/v1/runs",
+                    headers={
+                        "Authorization": f"Bearer {fx['tok_dev_a']}",
+                        "Idempotency-Key": f"d03-running-{uuid4().hex}",
+                    },
+                    json={
+                        "workspace_id": fx["w_a1"],
+                        "agent_version_id": fx["av_no_grants"],
+                        "inputs": {"q": "running"},
+                    },
+                )
+                assert resp_running.status_code == 202
+                run_running_id = resp_running.json()["run_id"]
                 with psycopg.connect(owner_url) as conn:
                     conn.execute(
-                        "UPDATE runtime.runs SET status = 'running' WHERE id = %s", (run_a_id,)
+                        "UPDATE runtime.runs SET status='running',started_at=clock_timestamp(),execution_deadline_at=clock_timestamp()+interval '180 seconds' WHERE id=%s",
+                        (run_running_id,),
+                    )
+                    conn.execute(
+                        "UPDATE runtime.jobs SET status='leased',leased_by='worker-2',lease_token=gen_random_uuid(),leased_until=clock_timestamp()+interval '30 seconds' WHERE run_id=%s",
+                        (run_running_id,),
                     )
 
                 cancel_running = await client.post(
-                    f"{base_url}/v1/runs/{run_a_id}/cancel",
+                    f"{base_url}/v1/runs/{run_running_id}/cancel",
                     headers={"Authorization": f"Bearer {fx['tok_dev_a']}"},
                     json={},
                 )
-                assert cancel_running.status_code == 409
-                assert cancel_running.json()["detail"]["code"] == "run_in_flight"
+                assert cancel_running.status_code == 200
+                assert cancel_running.json()["status"] == "cancelled"
+                assert cancel_running.json()["changed"] is True
+                with psycopg.connect(owner_url) as conn:
+                    assert conn.execute(
+                        "SELECT status,lease_token,leased_until,leased_by FROM runtime.jobs WHERE run_id=%s",
+                        (run_running_id,),
+                    ).fetchone() == ("dead", None, None, None)
 
                 # Case B: Cancel happens before claim -> worker lease_next_job cannot claim dead job
                 resp_b = await client.post(
@@ -1099,21 +1130,21 @@ def test_g6_d06_pg_dump_restore_and_app_role_rls(
         target_app_url = database_url(migrated_database, target_db, app=True)
 
         with psycopg.connect(target_owner_url) as conn:
-            # 1. Assert exactly 61 domain tables
+            # 1. Assert exactly 63 domain tables
             table_count = conn.execute(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('iam','catalog','knowledge','runtime','integration','governance','ops') AND table_type='BASE TABLE'"
             ).fetchone()[0]
-            assert table_count == 61
+            assert table_count == 63
 
-            # 2. Assert exactly 10 migrations applied in public.schema_migrations
+            # 2. Assert exactly 13 migrations applied in public.schema_migrations
             migrations = [
                 r[0]
                 for r in conn.execute(
                     "SELECT version FROM public.schema_migrations ORDER BY version"
                 ).fetchall()
             ]
-            assert len(migrations) == 10
-            assert migrations[-1] == "0010"
+            assert len(migrations) == 13
+            assert migrations[-1] == "0013"
 
             # 3. Assert runs and jobs state restored faithfully
             assert conn.execute(

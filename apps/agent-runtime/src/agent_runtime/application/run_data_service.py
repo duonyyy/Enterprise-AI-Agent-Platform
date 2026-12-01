@@ -298,6 +298,15 @@ class RunDataService:
             expected_sha256=sha256,
             content_type=DEFAULT_CONTENT_TYPE,
         )
+        # A PUT ACK is not proof that the immutable result is readable. This
+        # runs in the staging node before END and outside PostgreSQL locks.
+        await self._object_store.get_verified_object(
+            bucket=receipt.bucket,
+            key=receipt.key,
+            expected_sha256=sha256,
+            expected_size_bytes=size_bytes,
+            max_bytes=self._max_output_bytes,
+        )
         return StagedRunObject(receipt=receipt, manifest=manifest)
 
     async def authorize_run_input_read(

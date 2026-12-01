@@ -71,7 +71,7 @@ class CancelRunRequestDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-RunDisposition = Literal["cancelled", "queue_expired", "already_terminal"]
+RunDisposition = Literal["cancelled", "queue_expired", "execution_expired", "already_terminal"]
 
 
 class CancelRunResponseDTO(BaseModel):

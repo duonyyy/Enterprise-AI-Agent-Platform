@@ -35,6 +35,8 @@ from agent_runtime.application.run_lifecycle import (
     RunLifecycleValidationError,
 )
 from agent_runtime.application.run_lifecycle_service import RunLifecycleService
+from agent_runtime.application.run_result import RunResultError, RunResultResponseDTO
+from agent_runtime.application.run_result_service import RunResultService
 from agent_runtime.auth import CurrentRuntimePrincipal
 from agent_runtime.persistence.database import get_session_factory, scoped_session
 from agent_runtime.persistence.object_store import create_object_store
@@ -164,6 +166,37 @@ def _translate_lifecycle_error(exc: RunLifecycleError) -> HTTPException:
 RunLifecycleServiceDep = Annotated[RunLifecycleService, Depends(get_run_lifecycle_service)]
 
 
+def get_run_result_service(request: Request) -> RunResultService:
+    existing = getattr(request.app.state, "run_result_service", None)
+    if isinstance(existing, RunResultService):
+        return existing
+    settings = get_settings()
+    store = getattr(request.app.state, "object_store", None)
+    return RunResultService(
+        session_factory=scoped_session,
+        object_store=store if store is not None else create_object_store(settings),
+        bucket=settings.s3_bucket,
+        settings=settings,
+    )
+
+
+RunResultServiceDep = Annotated[RunResultService, Depends(get_run_result_service)]
+
+
+@router.get("/v1/runs/{run_id}/result", response_model=RunResultResponseDTO)
+async def get_run_result(
+    run_id: str,
+    principal: CurrentRuntimePrincipal,
+    service: RunResultServiceDep,
+) -> RunResultResponseDTO:
+    try:
+        return await service.get_result(principal=principal, run_id=run_id)
+    except RunResultError as exc:
+        raise HTTPException(
+            status_code=exc.status_code, detail={"code": exc.code, "message": exc.code}
+        ) from exc
+
+
 @router.post(
     "/v1/runs",
     status_code=status.HTTP_202_ACCEPTED,
@@ -226,6 +259,7 @@ async def get_run(
         if record.execution_deadline_at
         else None,
         error_code=record.error_code,
+        result_available=record.result_available,
     )
 
 

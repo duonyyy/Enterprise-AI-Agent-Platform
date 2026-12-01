@@ -17,6 +17,7 @@ MAX_SAFE_INTEGER: int = 9007199254740991
 DEFAULT_HISTORY_LIMIT: int = 50
 MAX_HISTORY_LIMIT: int = 100
 SCHEMA_VERSION_1_2: str = "1.2"
+SCHEMA_VERSION_1_3: str = "1.3"
 
 _CURSOR_RE = re.compile(r"^(0|[1-9][0-9]*)$")
 _TRACE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -153,7 +154,7 @@ class RunEventDTO(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schemaVersion: str = Field(default=SCHEMA_VERSION_1_2)
+    schemaVersion: str = Field(default=SCHEMA_VERSION_1_3)
     eventId: str
     runId: str
     workspaceId: str
@@ -381,7 +382,11 @@ def project_event_data(
 
         case RunEventType.RUN_TIMED_OUT:
             data["status"] = "timed_out"
-            data["reasonCode"] = "queue_deadline_exceeded"
+            data["reasonCode"] = (
+                "execution_deadline_exceeded"
+                if raw.get("reasonCode") == "execution_deadline_exceeded"
+                else "queue_deadline_exceeded"
+            )
 
         case _:
             raise RunEventHistoryInconsistentError(
@@ -470,7 +475,7 @@ def map_row_to_run_event_dto(
         data = project_event_data(wire_type, raw_payload)
 
     dto = RunEventDTO(
-        schemaVersion=SCHEMA_VERSION_1_2,
+        schemaVersion=SCHEMA_VERSION_1_3,
         eventId=event_id,
         runId=str(UUID(run_id)),
         workspaceId=str(UUID(workspace_id)),

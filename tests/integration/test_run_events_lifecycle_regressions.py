@@ -185,7 +185,7 @@ def test_legacy_projected_metadata_is_validated(env, payload):
     assert "executionAvailable" not in body["events"][0]["data"], (
         "Non-boolean reached public projection"
     )
-    schema = json.loads((ROOT / "contracts/jsonschema/run-event.v1.2.schema.json").read_text())
+    schema = json.loads((ROOT / "contracts/jsonschema/run-event.v1.3.schema.json").read_text())
     for evt in body["events"]:
         Draft202012Validator(schema, format_checker=FormatChecker()).validate(evt)
     assert "synthetic-sensitive-value" not in resp.text
@@ -195,7 +195,7 @@ def test_normal_history_omits_null_trace_id(env):
     _, _, base, rid, headers = seed(env)
     resp = httpx.get(f"{base}/v1/runs/{rid}/history", headers=headers, trust_env=False)
     assert resp.status_code == 200
-    schema = json.loads((ROOT / "contracts/jsonschema/run-event.v1.2.schema.json").read_text())
+    schema = json.loads((ROOT / "contracts/jsonschema/run-event.v1.3.schema.json").read_text())
     for evt in resp.json()["events"]:
         Draft202012Validator(schema, format_checker=FormatChecker()).validate(evt)
 

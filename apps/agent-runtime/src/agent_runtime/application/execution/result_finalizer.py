@@ -1,0 +1,159 @@
+"""Verify durable END intent and receipts before the state owner's terminal transaction."""
+
+from uuid import UUID
+
+from platform_common.execution import ExecutionCommand, ExecutionDisposition
+from sqlalchemy import text
+
+from agent_runtime.application.execution.state_owner import ExecutionStateOwner
+from agent_runtime.application.run_result import ResultPointer, VerifiedFinalization
+from agent_runtime.application.run_result_service import RunResultService
+from agent_runtime.auth import RuntimePrincipal
+from agent_runtime.engines.langgraph.state import AgentRunState, build_model_request_id
+from agent_runtime.llm.response_receipt import ReceiptIdentity, ResponseReceiptPort, StagedReceipt
+from agent_runtime.persistence.checkpoint_saver import PostgresCheckpointSaver, build_thread_id
+
+
+class ResultFinalizer:
+    def __init__(
+        self,
+        *,
+        owner: ExecutionStateOwner,
+        results: RunResultService,
+        receipts: ResponseReceiptPort,
+    ) -> None:
+        self.owner = owner
+        self.results = results
+        self.receipts = receipts
+
+    async def finalize(
+        self,
+        command: ExecutionCommand,
+        state: AgentRunState,
+        principal: RuntimePrincipal,
+        saver: PostgresCheckpointSaver,
+    ) -> ExecutionDisposition:
+        lease = command.lease_identity
+        run = str(lease.run_id)
+        if (
+            state.get("tenant_id"),
+            state.get("workspace_id"),
+            state.get("run_id"),
+            state.get("job_id"),
+        ) != (
+            lease.tenant_id,
+            lease.workspace_id,
+            lease.run_id,
+            lease.job_id,
+        ) or (principal.tenant_id, principal.workspace_id) != (lease.tenant_id, lease.workspace_id):
+            raise ValueError("Result scope mismatch")
+        head = await saver.aget_tuple(
+            {
+                "configurable": {
+                    "thread_id": build_thread_id(
+                        tenant_id=lease.tenant_id,
+                        workspace_id=lease.workspace_id,
+                        run_id=run,
+                    )
+                }
+            }
+        )
+        if head is None or state.get("status") != "completed":
+            raise ValueError("Durable END unavailable")
+        values = head.checkpoint["channel_values"]
+        if (
+            values.get("status") != "completed"
+            or values.get("__next__")
+            or values.get("finalization_intent") != state.get("finalization_intent")
+            or values.get("generation_output") != state.get("generation_output")
+            or head.pending_writes
+        ):
+            raise ValueError("Durable END intent mismatch")
+        intent = state["finalization_intent"]
+        if not isinstance(intent, dict) or intent.get("success") is not True:
+            raise ValueError("Result intent is not successful")
+        pointer = ResultPointer(
+            intent["output_ref"], intent["output_sha256"], intent["output_size_bytes"]
+        )
+        manifest = await self.results.read_manifest(
+            pointer,
+            tenant=lease.tenant_id,
+            workspace=lease.workspace_id,
+            run=run,
+            creator=principal.user_id,
+        )
+        async with self.results.sessions(
+            lease.tenant_id, lease.workspace_id, principal.user_id
+        ) as session:
+            receipt = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT b.id,b.operation_key,b.request_hash,a.id AS attempt_id,a.response_ref,
+                       a.response_sha256,a.response_size_bytes,a.response_key_id
+                FROM ops.model_reservations b JOIN ops.model_attempts a ON
+                  (a.tenant_id,a.workspace_id,a.reservation_id)=(b.tenant_id,b.workspace_id,b.id)
+                WHERE b.tenant_id=:t AND b.workspace_id=:w AND b.run_id=:r AND b.job_id=:j
+                  AND b.operation_key=:request AND b.status='settled' AND a.status='settled'
+            """),
+                        {
+                            "t": UUID(lease.tenant_id),
+                            "w": UUID(lease.workspace_id),
+                            "r": UUID(run),
+                            "j": UUID(lease.job_id),
+                            "request": str(build_model_request_id(run)),
+                        },
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        response = await self.receipts.read(
+            ReceiptIdentity(
+                UUID(lease.tenant_id),
+                UUID(lease.workspace_id),
+                UUID(run),
+                UUID(lease.job_id),
+                UUID(receipt["operation_key"]),
+                receipt["request_hash"],
+                receipt["id"],
+                receipt["attempt_id"],
+            ),
+            StagedReceipt(
+                receipt["response_ref"],
+                receipt["response_sha256"],
+                receipt["response_size_bytes"],
+                receipt["response_key_id"],
+            ),
+        )
+        outcome = "refusal" if response.finish_reason == "refusal" else "answer"
+        content = response.message.refusal if outcome == "refusal" else response.message.content
+        if (
+            response.finish_reason not in {"stop", "refusal"}
+            or response.message.tool_calls
+            or not content
+            or response.usage.usage_source == "unknown"
+            or response.usage.input_tokens is None
+            or response.usage.output_tokens is None
+            or response.requested_model != state["requested_model"]
+            or response.returned_model != state["requested_model"]
+            or manifest["outcome"] != outcome
+            or manifest["output"] != {"text": content}
+        ):
+            raise ValueError("Result differs from settled generation")
+        return await self.owner.finalize_result(
+            lease=lease,
+            principal=principal,
+            verified=VerifiedFinalization(
+                pointer,
+                head.checkpoint["id"],
+                str(receipt["id"]),
+                str(receipt["attempt_id"]),
+                receipt["response_ref"],
+                receipt["response_sha256"],
+                state["agent_version_id"],
+                state["model_config_id"],
+                state["requested_provider"],
+                state["requested_model"],
+            ),
+        )

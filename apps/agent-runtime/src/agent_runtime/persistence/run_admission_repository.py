@@ -491,7 +491,7 @@ class RunAdmissionRepository:
         workspace_id: str,
     ) -> int:
         """Count active (queued/running/waiting_approval) runs in caller's workspace."""
-        count_val = (
+        count_val: int = (
             await session.execute(
                 text("""
                     SELECT COUNT(*)
@@ -691,7 +691,15 @@ class RunAdmissionRepository:
                         SELECT id, agent_version_id, conversation_id, workflow_version_id,
                                initiated_by, status, trace_id, next_event_seq,
                                started_at, finished_at, created_at, queue_expires_at,
-                               execution_deadline_at, error_code
+                               execution_deadline_at, error_code,
+                               (status='succeeded' AND output_ref IS NOT NULL AND finished_at IS NOT NULL
+                                AND (COALESCE((SELECT legal_hold FROM governance.retention_policies p
+                                  WHERE p.tenant_id=runtime.runs.tenant_id AND p.workspace_id=runtime.runs.workspace_id
+                                    AND p.data_class='run_content'),false)
+                                  OR clock_timestamp() < finished_at + COALESCE((SELECT retention_days
+                                    FROM governance.retention_policies p WHERE p.tenant_id=runtime.runs.tenant_id
+                                    AND p.workspace_id=runtime.runs.workspace_id AND p.data_class='run_content'),30)
+                                    * interval '1 day')) AS result_available
                         FROM runtime.runs
                         WHERE tenant_id = :tenant_id
                           AND workspace_id = :workspace_id
@@ -728,4 +736,5 @@ class RunAdmissionRepository:
             queue_expires_at=row["queue_expires_at"],
             execution_deadline_at=row["execution_deadline_at"],
             error_code=row["error_code"],
+            result_available=bool(row["result_available"]),
         )

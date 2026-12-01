@@ -152,6 +152,27 @@ def probe_redis() -> bool:
         return False
 
 
+def probe_execution_schema() -> bool:
+    """Local storage/role compatibility only; no claim of RLS acceptance or fleet health."""
+    import psycopg
+
+    settings = get_settings()
+    url = settings.database_url.replace("postgresql+asyncpg://", "postgresql://").replace(
+        "postgresql+psycopg://", "postgresql://"
+    )
+    if not url:
+        return False
+    try:
+        with psycopg.connect(url, connect_timeout=1, options="-c statement_timeout=500") as conn:
+            conn.execute("SELECT output_ref,active_checkpoint_id FROM runtime.runs WHERE false")
+            conn.execute("SELECT checkpoint_id FROM runtime.graph_checkpoints WHERE false")
+            conn.execute("SELECT checkpoint_id FROM runtime.graph_checkpoint_writes WHERE false")
+            conn.execute("SELECT response_ref FROM ops.model_attempts WHERE false")
+        return True
+    except (psycopg.Error, ValueError, OSError):
+        return False
+
+
 def probe_qdrant() -> bool:
     """HTTP readiness probe to Qdrant vector database (/healthz)."""
     settings = get_settings()
@@ -211,9 +232,45 @@ def _runtime_health(request: Request) -> dict[str, Any]:
     redis_ok = any(
         c["name"] == "semantic_cache_redis" and c["status"] == "ok" for c in result["components"]
     )
+    from agent_runtime.application.execution.grant import (
+        ExecutionGrantError,
+        normalize_encryption_key,
+    )
+
+    key_ready = False
+    if settings.run_execution_key:
+        try:
+            normalize_encryption_key(settings.run_execution_key)
+            key_ready = True
+        except (ValueError, ExecutionGrantError):
+            key_ready = False
+    execution_configured = bool(
+        settings.run_worker_execution_enabled
+        and settings.run_execution_grants_enabled
+        and key_ready
+        and "generation" in capabilities
+    )
+    # These are local dependency probes; observing a worker fleet requires an
+    # external deployment monitor and is never inferred from API health.
+    schema_ready = False
+    if execution_configured:
+        schema_ready = (
+            default_health_checker._execute_probe_with_timeout(
+                "execution_storage",
+                probe_execution_schema,
+                is_critical=False,
+            ).status
+            == "ok"
+        )
+    execution_probe = bool(
+        execution_configured and db_ok and redis_ok and storage_ready and schema_ready
+    )
     result["capabilities"] = {
         "admission_ready": bool(db_ok and redis_ok and storage_ready),
-        "execution_ready": bool(settings.run_admission_execution_enabled and ready),
+        "execution_ready": execution_probe,
+        "execution_configured": execution_configured,
+        "execution_probe": "ok" if execution_probe else "unavailable",
+        "worker_fleet": "not_observed",
         "storage_configured": storage_configured,
         "storage_ready": storage_ready,
         "model_capabilities": capabilities,

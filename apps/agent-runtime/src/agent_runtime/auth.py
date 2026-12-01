@@ -186,7 +186,9 @@ class RuntimePrincipal:
     scopes: frozenset[str]
     session_id: str | None = None
     token_scopes: frozenset[str] | None = None
-    token_expires_at: int | None = None
+    # JWT integer expiries remain unchanged; internal run grants retain the
+    # fractional precision of their server-issued UTC expiry.
+    token_expires_at: float | None = None
 
     def require_scope(self, scope: str) -> None:
         if not _scope_matches(self.scopes, scope):

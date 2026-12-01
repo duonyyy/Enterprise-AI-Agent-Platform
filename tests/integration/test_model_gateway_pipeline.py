@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import time
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -52,38 +51,17 @@ _REDIS_URL = ""
 
 @pytest.fixture(scope="module")
 def gateway_redis():
+    from tests.integration.test_run_admission_real_postgres import owned_redis_cluster
+
     global _REDIS_URL
-    name = f"gw05c-redis-{uuid4().hex}"
-    result = subprocess.run(
-        ["docker", "run", "--rm", "-d", "--name", name, "-p", "127.0.0.1::6379", "redis:7-alpine"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    container_id = result.stdout.strip()
-    try:
-        port = (
-            subprocess.run(
-                ["docker", "port", container_id, "6379"], capture_output=True, text=True, check=True
-            )
-            .stdout.strip()
-            .rsplit(":", 1)[1]
-        )
-        _REDIS_URL = f"redis://127.0.0.1:{port}/0"
+    with owned_redis_cluster() as cluster:
+        _REDIS_URL = cluster["url"]
         client = redis.Redis.from_url(_REDIS_URL)
-        for _ in range(100):
-            try:
-                if client.ping():
-                    break
-            except redis.RedisError:
-                time.sleep(0.05)
-        else:
-            raise RuntimeError("Owned Redis fixture did not start")
-        yield client
-        client.close()
-    finally:
-        subprocess.run(["docker", "rm", "-f", container_id], capture_output=True, check=True)
-        _REDIS_URL = ""
+        try:
+            yield client
+        finally:
+            client.close()
+            _REDIS_URL = ""
 
 
 @pytest.fixture(autouse=True)
@@ -968,7 +946,8 @@ def test_e5_gateway_startup_composition_records_real_usage(migrated_database, tm
     from agent_runtime.llm.composition import model_gateway_resources
 
     from tests.integration.e5_snapshot import provisioned_e5_snapshot
-    snapshot=provisioned_e5_snapshot()
+
+    snapshot = provisioned_e5_snapshot()
     if snapshot is None or not (snapshot / "model.safetensors").is_file():
         pytest.skip("NOT_RUN: provision E5_MODEL_SNAPSHOT offline")
     import torch

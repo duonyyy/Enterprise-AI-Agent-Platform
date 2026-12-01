@@ -64,6 +64,8 @@ class RuntimeSettings(BaseSettings):
     run_heartbeat_interval_seconds: int = Field(default=5, ge=1, le=10)
     run_max_claim_attempts: int = Field(default=3, ge=1, le=3)
     run_workspace_concurrency_cap: int = Field(default=2, ge=1, le=10)
+    run_supervision_interval_seconds: float = Field(default=2.0, gt=0, le=2)
+    run_supervision_lookup_timeout_seconds: float = Field(default=1.5, gt=0, le=1.5)
 
 
 @lru_cache(maxsize=1)

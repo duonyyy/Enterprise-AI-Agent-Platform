@@ -5,12 +5,14 @@ Replaces legacy scattered _set_run_status / _complete / _fail paths for the RUN 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import Final
+from uuid import UUID
 
 from platform_common.event_bus import PostgresOutboxEventBus
 from platform_common.execution import (
@@ -18,6 +20,8 @@ from platform_common.execution import (
     ExecutionDispositionType,
     LeaseIdentity,
 )
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_runtime.application.execution.grant import (
@@ -27,18 +31,25 @@ from agent_runtime.application.execution.grant import (
     normalize_encryption_key,
 )
 from agent_runtime.application.run_admission import OUTBOX_RUN_EVENTS_TOPIC, OutboxPublisherPort
+from agent_runtime.application.run_result import VerifiedFinalization
 from agent_runtime.auth import (
     ParentSessionVerifierProtocol,
     RuntimePrincipal,
     get_parent_session_verifier,
+    revalidate_runtime_authorization,
 )
-from agent_runtime.persistence.database import get_session_factory, scoped_session
+from agent_runtime.persistence.database import (
+    RuntimeDatabaseUnavailable,
+    get_session_factory,
+    scoped_session,
+)
 from agent_runtime.persistence.execution_repository import (
     BeginExecutionResult,
     ClaimedJobRecord,
     ExecutionRepository,
     LostLeaseError,
 )
+from agent_runtime.persistence.run_result_repository import RunResultRepository
 from agent_runtime.settings import RuntimeSettings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -97,6 +108,127 @@ class ExecutionStateOwner:
                 workspace_concurrency_cap=workspace_concurrency_cap,
                 require_grant=require_grant,
             )
+
+    async def revalidate_authority(self, principal: RuntimePrincipal) -> None:
+        """Current Redis/IAM scope check before protected checkpoint I/O, outside locks."""
+        await revalidate_runtime_authorization(
+            principal,
+            required_scope="run:start",
+            session_factory=self._session_factory,
+            settings=self._settings,
+            timeout_seconds=self._settings.run_supervision_lookup_timeout_seconds,
+        )
+
+    async def supervise_execution(self, lease: LeaseIdentity, principal: RuntimePrincipal) -> bool:
+        """Short independent lookup; close expired work through the existing lifecycle owner."""
+        if (principal.tenant_id, principal.workspace_id) != (lease.tenant_id, lease.workspace_id):
+            return False
+
+        await self.revalidate_authority(principal)
+        async with self._session_factory(
+            lease.tenant_id, lease.workspace_id, principal.user_id
+        ) as session:
+            row = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT r.status,r.execution_deadline_at,j.status AS job_status,j.leased_by,
+                    j.lease_token,j.attempt,j.leased_until,clock_timestamp() AS now
+                FROM runtime.runs r JOIN runtime.jobs j ON
+                  (j.tenant_id,j.workspace_id,j.run_id)=(r.tenant_id,r.workspace_id,r.id)
+                WHERE r.tenant_id=:t AND r.workspace_id=:w AND r.id=:r AND j.id=:j
+            """),
+                        {
+                            "t": UUID(lease.tenant_id),
+                            "w": UUID(lease.workspace_id),
+                            "r": UUID(str(lease.run_id)),
+                            "j": UUID(lease.job_id),
+                        },
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                row is None
+                or row["status"] != "running"
+                or row["job_status"] != "leased"
+                or (row["leased_by"], str(row["lease_token"]), row["attempt"])
+                != (lease.leased_by, lease.lease_token, lease.attempt)
+                or row["now"] >= row["leased_until"]
+            ):
+                return False
+            if row["execution_deadline_at"] is None:
+                return False
+            if row["now"] >= row["execution_deadline_at"]:
+                return False
+        return True
+
+    async def expire_execution_if_due(self, lease: LeaseIdentity) -> None:
+        """Close a due execution only while this worker still owns its fence."""
+        from agent_runtime.persistence.execution_repository import is_lease_fence_valid
+        from agent_runtime.persistence.run_lifecycle_repository import RunLifecycleRepository
+
+        params = {
+            "t": UUID(lease.tenant_id),
+            "w": UUID(lease.workspace_id),
+            "r": UUID(str(lease.run_id)),
+            "j": UUID(lease.job_id),
+        }
+        async with self._session_factory(lease.tenant_id, lease.workspace_id, None) as session:
+            await RunLifecycleRepository().verify_scope_and_lock_share(
+                session,
+                tenant_id=lease.tenant_id,
+                workspace_id=lease.workspace_id,
+                is_system_maintenance=True,
+            )
+            run = (
+                (
+                    await session.execute(
+                        text(
+                            "SELECT status,execution_deadline_at FROM runtime.runs WHERE tenant_id=:t AND workspace_id=:w AND id=:r FOR UPDATE"
+                        ),
+                        params,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            job = (
+                (
+                    await session.execute(
+                        text(
+                            "SELECT * FROM runtime.jobs WHERE tenant_id=:t AND workspace_id=:w AND id=:j AND run_id=:r FOR UPDATE"
+                        ),
+                        params,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            now: datetime = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            if (
+                run is None
+                or run["status"] != "running"
+                or job is None
+                or not is_lease_fence_valid(
+                    job,
+                    worker_id=lease.leased_by,
+                    lease_token=UUID(lease.lease_token),
+                    attempt=lease.attempt,
+                    db_now=now,
+                )
+            ):
+                return
+            if run["execution_deadline_at"] is not None and now >= run["execution_deadline_at"]:
+                await RunLifecycleRepository().cancel_or_expire_run(
+                    session,
+                    tenant_id=lease.tenant_id,
+                    workspace_id=lease.workspace_id,
+                    run_id=str(lease.run_id),
+                    actor_subject="system:run-supervisor",
+                    is_system_maintenance=True,
+                )
 
     async def heartbeat(
         self,
@@ -181,6 +313,28 @@ class ExecutionStateOwner:
                 attempt=lease_identity.attempt,
                 max_wall_time_seconds=max_wall_time_seconds,
             )
+            if result.terminal_event is not None:
+                await self._outbox.publish_in_transaction(
+                    session,
+                    OUTBOX_RUN_EVENTS_TOPIC,
+                    f"{t_id}:{w_id}",
+                    result.terminal_event.to_wire_envelope(),
+                    aggregate_type="run",
+                    aggregate_id=r_id,
+                    event_id=result.terminal_event.eventId,
+                    set_rls=False,
+                )
+            if result.started_event is not None:
+                await self._outbox.publish_in_transaction(
+                    session,
+                    OUTBOX_RUN_EVENTS_TOPIC,
+                    f"{t_id}:{w_id}",
+                    result.started_event.to_wire_envelope(),
+                    aggregate_type="run",
+                    aggregate_id=r_id,
+                    event_id=result.started_event.eventId,
+                    set_rls=False,
+                )
 
         if not result.success:
             return result, None, None
@@ -313,6 +467,7 @@ class ExecutionStateOwner:
                 scopes=frozenset(grant.original_scopes),
                 session_id=grant.parent_session_id,
                 token_scopes=frozenset(grant.original_scopes),
+                token_expires_at=grant_exp.timestamp(),
             )
         elif require_grant:
             logger.warning("Execution grant required but absent on run %s", r_id)
@@ -357,22 +512,149 @@ class ExecutionStateOwner:
                 lease_token=lease_identity.lease_token,
                 attempt=lease_identity.attempt,
             )
-            await self._outbox.publish_in_transaction(
-                session,
-                OUTBOX_RUN_EVENTS_TOPIC,
-                f"{lease_identity.tenant_id}:{lease_identity.workspace_id}",
-                event.to_wire_envelope(),
-                aggregate_type="run",
-                aggregate_id=r_id,
-                event_id=event.eventId,
-                set_rls=False,
-            )
+            if event is not None:
+                await self._outbox.publish_in_transaction(
+                    session,
+                    OUTBOX_RUN_EVENTS_TOPIC,
+                    f"{lease_identity.tenant_id}:{lease_identity.workspace_id}",
+                    event.to_wire_envelope(),
+                    aggregate_type="run",
+                    aggregate_id=r_id,
+                    event_id=event.eventId,
+                    set_rls=False,
+                )
 
         return ExecutionDisposition(
-            disposition=ExecutionDispositionType.COMPLETED,
+            disposition=ExecutionDispositionType.COMPLETED
+            if event is not None
+            else ExecutionDispositionType.DENIED,
             lease_identity=lease_identity,
+            error_code=None if event is not None else "execution_deadline_exceeded",
             terminal=True,
         )
+
+    async def finalize_result(
+        self,
+        *,
+        lease: LeaseIdentity,
+        principal: RuntimePrincipal,
+        verified: VerifiedFinalization,
+    ) -> ExecutionDisposition:
+        """The sole production success writer; END alone never grants success."""
+        if (principal.tenant_id, principal.workspace_id) != (lease.tenant_id, lease.workspace_id):
+            raise LostLeaseError("Result principal scope mismatch")
+        await self.revalidate_authority(principal)
+        try:
+            async with self._session_factory(
+                lease.tenant_id, lease.workspace_id, principal.user_id
+            ) as session:
+                event = await RunResultRepository().activate(
+                    session,
+                    lease=lease,
+                    principal=principal,
+                    verified=verified,
+                )
+                if event is not None:
+                    await self._outbox.publish_in_transaction(
+                        session,
+                        OUTBOX_RUN_EVENTS_TOPIC,
+                        f"{lease.tenant_id}:{lease.workspace_id}",
+                        event.to_wire_envelope(),
+                        aggregate_type="run",
+                        aggregate_id=str(lease.run_id),
+                        event_id=event.eventId,
+                        set_rls=False,
+                    )
+                outcome: str = (
+                    await session.execute(
+                        text(
+                            "SELECT status FROM runtime.runs WHERE tenant_id=:t AND workspace_id=:w AND id=:r"
+                        ),
+                        {
+                            "t": UUID(lease.tenant_id),
+                            "w": UUID(lease.workspace_id),
+                            "r": UUID(str(lease.run_id)),
+                        },
+                    )
+                ).scalar_one()
+        except (
+            SQLAlchemyError,
+            RuntimeDatabaseUnavailable,
+            OSError,
+            TimeoutError,
+            asyncio.CancelledError,
+        ):
+            # A failed COMMIT ACK is ambiguous. Confirm the exact terminal
+            # receipt using a new scoped session; never rerun generation.
+            confirmation = asyncio.create_task(
+                self._confirm_result(lease=lease, principal=principal, verified=verified)
+            )
+            while True:
+                try:
+                    matched = await asyncio.shield(confirmation)
+                    break
+                except asyncio.CancelledError:
+                    if confirmation.done():
+                        matched = confirmation.result()
+                        break
+            if not matched:
+                raise
+            outcome = "succeeded"
+        return ExecutionDisposition(
+            disposition=ExecutionDispositionType.COMPLETED
+            if outcome == "succeeded"
+            else ExecutionDispositionType.DENIED,
+            lease_identity=lease,
+            terminal=True,
+            error_code=None if outcome == "succeeded" else "execution_deadline_exceeded",
+        )
+
+    async def _confirm_result(
+        self,
+        *,
+        lease: LeaseIdentity,
+        principal: RuntimePrincipal,
+        verified: VerifiedFinalization,
+    ) -> bool:
+        """Read exact committed success within its own budget, without execution or writes."""
+        async with (
+            asyncio.timeout(self._settings.run_supervision_lookup_timeout_seconds),
+            self._session_factory(
+                lease.tenant_id, lease.workspace_id, principal.user_id
+            ) as confirmation,
+        ):
+            actual = (
+                (
+                    await confirmation.execute(
+                        text("""
+                    SELECT r.status,r.output_ref,r.output_sha256,r.output_size_bytes,
+                           r.output_message_id,r.conversation_id,j.status AS job_status,
+                           j.lease_token,j.leased_until
+                    FROM runtime.runs r JOIN runtime.jobs j ON
+                      (j.tenant_id,j.workspace_id,j.run_id)=(r.tenant_id,r.workspace_id,r.id)
+                    WHERE r.tenant_id=:t AND r.workspace_id=:w AND r.id=:r AND j.id=:j
+                """),
+                        {
+                            "t": UUID(lease.tenant_id),
+                            "w": UUID(lease.workspace_id),
+                            "r": UUID(str(lease.run_id)),
+                            "j": UUID(lease.job_id),
+                        },
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            return not (
+                actual is None
+                or actual["status"] != "succeeded"
+                or actual["job_status"] != "done"
+                or actual["lease_token"] is not None
+                or actual["leased_until"] is not None
+                or (actual["conversation_id"] is not None and actual["output_message_id"] is None)
+                or (actual["output_ref"], actual["output_sha256"], actual["output_size_bytes"])
+                != (verified.output.ref, verified.output.sha256, verified.output.size_bytes)
+            )
 
     async def fail_execution(
         self,
@@ -467,6 +749,7 @@ class ExecutionStateOwner:
                 attempt=lease_identity.attempt,
                 delay_seconds=delay,
                 max_attempts=max_attempts,
+                outbox_publisher=self._outbox,
             )
 
         if not scheduled:
@@ -501,4 +784,5 @@ class ExecutionStateOwner:
                 tenant_id=tenant_id,
                 workspace_id=workspace_id,
                 max_attempts=max_attempts,
+                outbox_publisher=self._outbox,
             )

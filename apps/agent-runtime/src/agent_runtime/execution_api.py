@@ -7,6 +7,9 @@ Internal repositories, routers, LLM internals, and Control API are strictly enca
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from uuid import UUID
 
 from platform_common.execution import (
     AsyncRunExecutor,
@@ -15,21 +18,78 @@ from platform_common.execution import (
     ExecutionDispositionType,
     LeaseIdentity,
 )
+from platform_common.rls import set_rls_context
+from platform_common.runtime_keys import ScopedRuntimeKeyResolver
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from agent_runtime.application.execution.data_adapter import ExecutionDataAdapter
 from agent_runtime.application.execution.grant import (
     ExecutionGrant,
     normalize_encryption_key,
 )
+from agent_runtime.application.execution.graph_executor import (
+    ExecutionFinalizer,
+    ExecutionInputLoader,
+    LangGraphRunExecutor,
+)
+from agent_runtime.application.execution.result_finalizer import ResultFinalizer
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
+from agent_runtime.application.run_data_service import RunDataService
+from agent_runtime.application.run_result_service import RunResultService
+from agent_runtime.auth import close_shared_parent_session_verifier
+from agent_runtime.engines.langgraph.graph import (
+    ModelCaller,
+    ResultStager,
+    build_execution_graph,
+    compile_execution_graph,
+)
+from agent_runtime.llm.composition import model_gateway_resources
+from agent_runtime.llm.gateway import ModelGateway
+from agent_runtime.llm.response_receipt import EncryptedResponseStore
+from agent_runtime.persistence.checkpoint_saver import (
+    PostgresCheckpointSaver,
+    build_thread_id,
+    parse_thread_id,
+)
+from agent_runtime.persistence.database import close_database, get_session_factory, scoped_session
 from agent_runtime.persistence.execution_repository import (
     ClaimedJobRecord,
     ExecutionRepository,
     LostLeaseError,
     RunAlreadyTerminalError,
 )
+from agent_runtime.persistence.object_store import create_object_store
 from agent_runtime.settings import RuntimeSettings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+async def close_execution_resources() -> None:
+    """Release process-owned pools after the worker has drained execution."""
+    close_shared_parent_session_verifier()
+    await close_database()
+
+
+async def reclaim_run_leases(tenant_id: str, workspace_id: str, database_url: str) -> int:
+    """Worker recovery facade with a connection pool owned by this invocation/event loop."""
+    # Worker uses synchronous psycopg; runtime uses the pinned asyncpg driver,
+    # including on Windows ProactorEventLoop where async psycopg is unsupported.
+    engine = create_async_engine(make_url(database_url).set(drivername="postgresql+asyncpg"))
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def scoped(tenant: str, workspace: str, user: str | None) -> AsyncIterator[AsyncSession]:
+        async with factory() as session, session.begin():
+            await set_rls_context(session, tenant_id=tenant, workspace_id=workspace, user_id=user)
+            yield session
+
+    try:
+        return await ExecutionStateOwner(session_factory=scoped).reclaim_expired_leases(
+            tenant_id=tenant_id, workspace_id=workspace_id
+        )
+    finally:
+        await engine.dispose()
 
 
 def validate_execution_configuration(settings: RuntimeSettings | None = None) -> None:
@@ -116,6 +176,114 @@ def create_sentinel_executor(
     return SentinelRunExecutor(state_owner=owner, settings=active_settings)
 
 
+def create_langgraph_executor(
+    state_owner: ExecutionStateOwner | None = None,
+    checkpointer: PostgresCheckpointSaver | None = None,
+    model_caller: ModelCaller | None = None,
+    input_loader: ExecutionInputLoader | None = None,
+    result_stager: ResultStager | None = None,
+    finalizer: ExecutionFinalizer | None = None,
+    result_finalizer: ResultFinalizer | None = None,
+    data_adapter: ExecutionDataAdapter | None = None,
+    model_gateway: ModelGateway | None = None,
+    model_session_factory: async_sessionmaker[AsyncSession] | None = None,
+    settings: RuntimeSettings | None = None,
+) -> AsyncRunExecutor:
+    """Factory creating the LangGraphRunExecutor for Step 07-B."""
+    active_settings = settings or get_settings()
+    validate_execution_configuration(active_settings)
+    owner = state_owner or create_execution_state_owner(active_settings)
+    saver = checkpointer or PostgresCheckpointSaver()
+    return LangGraphRunExecutor(
+        state_owner=owner,
+        checkpointer=saver,
+        model_caller=model_caller,
+        input_loader=input_loader,
+        result_stager=result_stager,
+        finalizer=finalizer,
+        result_finalizer=result_finalizer,
+        data_adapter=data_adapter,
+        model_gateway=model_gateway,
+        model_session_factory=model_session_factory,
+        settings=active_settings,
+    )
+
+
+class ReceiptWorkerExecutor:
+    """Own per-execution network resources inside the worker's active event loop."""
+
+    def __init__(self, tenant_id: str, workspace_id: str, settings: RuntimeSettings) -> None:
+        self._tenant = UUID(tenant_id)
+        self._workspace = UUID(workspace_id)
+        self._settings = settings
+        validate_execution_configuration(settings)
+        # Provision an exact scope at composition; the resolver has no fallback.
+        self._key = normalize_encryption_key(settings.run_execution_key)
+
+    async def execute(self, command: ExecutionCommand) -> ExecutionDisposition:
+        lease = command.lease_identity
+        if (lease.tenant_id, lease.workspace_id) != (str(self._tenant), str(self._workspace)):
+            raise ValueError("Worker execution scope mismatch")
+        settings = self._settings
+        keys = ScopedRuntimeKeyResolver(
+            {
+                (
+                    "agent-runtime",
+                    self._tenant,
+                    self._workspace,
+                    "runtime_execution",
+                    settings.run_execution_key_id,
+                ): self._key
+            }
+        )
+        objects = create_object_store(settings)
+        try:
+            receipts = EncryptedResponseStore(
+                store=objects,
+                bucket=settings.s3_bucket,
+                key_resolver=keys,
+                primary_key_id=settings.run_execution_key_id,
+            )
+            async with model_gateway_resources(
+                settings, response_store=receipts, session_factory=get_session_factory()
+            ) as gateway:
+                owner = create_execution_state_owner(settings)
+                executor = create_langgraph_executor(
+                    state_owner=owner,
+                    settings=settings,
+                    checkpointer=PostgresCheckpointSaver(
+                        key_resolver=keys, primary_key_id=settings.run_execution_key_id
+                    ),
+                    model_gateway=gateway,
+                    model_session_factory=get_session_factory(),
+                    data_adapter=ExecutionDataAdapter(
+                        RunDataService(object_store=objects, bucket=settings.s3_bucket),
+                        scoped_session,
+                    ),
+                    result_finalizer=ResultFinalizer(
+                        owner=owner,
+                        receipts=receipts,
+                        results=RunResultService(
+                            session_factory=scoped_session,
+                            object_store=objects,
+                            bucket=settings.s3_bucket,
+                            settings=settings,
+                        ),
+                    ),
+                )
+                return await executor.execute(command)
+        finally:
+            await objects.aclose()
+            keys.close()
+
+
+def create_receipt_worker_executor(
+    tenant_id: str, workspace_id: str, settings: RuntimeSettings | None = None
+) -> AsyncRunExecutor:
+    """Compose the 07-C worker; terminal result activation remains the 07-D owner."""
+    return ReceiptWorkerExecutor(tenant_id, workspace_id, settings or get_settings())
+
+
 __all__ = [
     "AsyncRunExecutor",
     "ClaimedJobRecord",
@@ -125,11 +293,22 @@ __all__ = [
     "ExecutionGrant",
     "ExecutionRepository",
     "ExecutionStateOwner",
+    "LangGraphRunExecutor",
     "LeaseIdentity",
     "LostLeaseError",
+    "ModelCaller",
+    "PostgresCheckpointSaver",
     "RunAlreadyTerminalError",
     "SentinelRunExecutor",
+    "build_execution_graph",
+    "build_thread_id",
+    "close_execution_resources",
+    "compile_execution_graph",
     "create_execution_state_owner",
+    "create_langgraph_executor",
+    "create_receipt_worker_executor",
     "create_sentinel_executor",
+    "parse_thread_id",
+    "reclaim_run_leases",
     "validate_execution_configuration",
 ]
