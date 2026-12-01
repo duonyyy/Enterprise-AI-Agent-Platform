@@ -101,19 +101,39 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         work = asyncio.create_task(invoke())
         supervisor = asyncio.create_task(monitor())
         interrupted: LostLeaseError | TimeoutError | asyncio.CancelledError | None = None
+        work_won = False
         try:
             done, _ = await asyncio.wait((work, supervisor), return_when=asyncio.FIRST_COMPLETED)
             if work in done:
-                return await work
-            await supervisor
-            raise LostLeaseError("Execution supervision stopped")
+                await work
+                work_won = True
+            else:
+                await supervisor
+                raise LostLeaseError("Execution supervision stopped")
         except (LostLeaseError, TimeoutError, asyncio.CancelledError) as exc:
             interrupted = exc
         finally:
             for task in (work, supervisor):
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(work, supervisor, return_exceptions=True)
+            cleanup = asyncio.gather(work, supervisor, return_exceptions=True)
+            if allow_confirmed_completion:
+                # A second notification can arrive while the finalizer performs
+                # its bounded read-only confirmation. It must not cancel that
+                # confirmation or discard its authoritative result.
+                while True:
+                    try:
+                        await asyncio.shield(cleanup)
+                        break
+                    except asyncio.CancelledError as exc:
+                        interrupted = exc
+                        if cleanup.done():
+                            await cleanup
+                            break
+            else:
+                await cleanup
+        if work_won and interrupted is None:
+            return work.result()
         if allow_confirmed_completion and not work.cancelled() and work.exception() is None:
             confirmed = work.result()
             if (

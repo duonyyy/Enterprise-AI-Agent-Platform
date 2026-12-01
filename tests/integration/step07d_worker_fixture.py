@@ -83,6 +83,8 @@ async def main():
                 await asyncio.sleep(0.025)
 
     in_finalization = False
+    activation_task = None
+    execution_task = None
     fault_statements = {
         "message": "INSERT INTO runtime.messages",
         "step": "UPDATE runtime.run_steps",
@@ -98,6 +100,17 @@ async def main():
             sql = " ".join(str(statement).split())
             if in_finalization and sql.startswith("SELECT a.response_ref,a.response_sha256"):
                 await pause("ledger_lock")
+            if (
+                in_finalization
+                and (
+                    packet.get("interrupt_confirmation")
+                    or packet.get("interrupt_outer_confirmation")
+                )
+                and sql.startswith("SELECT r.status,r.output_ref,r.output_sha256")
+            ):
+                outer = packet.get("interrupt_outer_confirmation")
+                print("CONFIRMATION_CANCEL:" + ("outer" if outer else "sent"), flush=True)
+                (execution_task if outer else activation_task).cancel()
             try:
                 result = await super().execute(statement, *positional, **kwargs)
             except Exception as exc:
@@ -237,6 +250,8 @@ async def main():
 
         class ObservedOwner(ExecutionStateOwner):
             async def finalize_result(self, **kwargs):
+                nonlocal activation_task
+                activation_task = asyncio.current_task()
                 await pause("before_activation")
                 return await super().finalize_result(**kwargs)
 
@@ -294,7 +309,14 @@ async def main():
             settings, principal_check=live, response_store=receipts, session_factory=factory
         ) as gateway:
             gateway._ledger = Ledger()
-            executor = LangGraphRunExecutor(
+
+            class ObservedExecutor(LangGraphRunExecutor):
+                async def execute(self, command):
+                    nonlocal execution_task
+                    execution_task = asyncio.current_task()
+                    return await super().execute(command)
+
+            executor = ObservedExecutor(
                 state_owner=owner,
                 checkpointer=saver,
                 model_gateway=gateway,
@@ -311,6 +333,7 @@ async def main():
                 workspace_id=workspace,
                 worker_id="owned-" + str(os.getpid()),
                 heartbeat_interval_seconds=packet.get("heartbeat_interval", 5.0),
+                lease_duration_seconds=packet.get("lease_duration", 30),
                 async_run_executor=executor,
                 require_execution_authority=True,
             )

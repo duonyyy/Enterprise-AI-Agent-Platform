@@ -586,49 +586,20 @@ class ExecutionStateOwner:
         ):
             # A failed COMMIT ACK is ambiguous. Confirm the exact terminal
             # receipt using a new scoped session; never rerun generation.
-            async with (
-                asyncio.timeout(self._settings.run_supervision_lookup_timeout_seconds),
-                self._session_factory(
-                    lease.tenant_id, lease.workspace_id, principal.user_id
-                ) as confirmation,
-            ):
-                actual = (
-                    (
-                        await confirmation.execute(
-                            text("""
-                    SELECT r.status,r.output_ref,r.output_sha256,r.output_size_bytes,
-                           r.output_message_id,r.conversation_id,j.status AS job_status,
-                           j.lease_token,j.leased_until
-                    FROM runtime.runs r JOIN runtime.jobs j ON
-                      (j.tenant_id,j.workspace_id,j.run_id)=(r.tenant_id,r.workspace_id,r.id)
-                    WHERE r.tenant_id=:t AND r.workspace_id=:w AND r.id=:r AND j.id=:j
-                """),
-                            {
-                                "t": UUID(lease.tenant_id),
-                                "w": UUID(lease.workspace_id),
-                                "r": UUID(str(lease.run_id)),
-                                "j": UUID(lease.job_id),
-                            },
-                        )
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if (
-                    actual is None
-                    or actual["status"] != "succeeded"
-                    or actual["job_status"] != "done"
-                    or actual["lease_token"] is not None
-                    or actual["leased_until"] is not None
-                    or (
-                        actual["conversation_id"] is not None
-                        and actual["output_message_id"] is None
-                    )
-                    or (actual["output_ref"], actual["output_sha256"], actual["output_size_bytes"])
-                    != (verified.output.ref, verified.output.sha256, verified.output.size_bytes)
-                ):
-                    raise
-                outcome = "succeeded"
+            confirmation = asyncio.create_task(
+                self._confirm_result(lease=lease, principal=principal, verified=verified)
+            )
+            while True:
+                try:
+                    matched = await asyncio.shield(confirmation)
+                    break
+                except asyncio.CancelledError:
+                    if confirmation.done():
+                        matched = confirmation.result()
+                        break
+            if not matched:
+                raise
+            outcome = "succeeded"
         return ExecutionDisposition(
             disposition=ExecutionDispositionType.COMPLETED
             if outcome == "succeeded"
@@ -637,6 +608,53 @@ class ExecutionStateOwner:
             terminal=True,
             error_code=None if outcome == "succeeded" else "execution_deadline_exceeded",
         )
+
+    async def _confirm_result(
+        self,
+        *,
+        lease: LeaseIdentity,
+        principal: RuntimePrincipal,
+        verified: VerifiedFinalization,
+    ) -> bool:
+        """Read exact committed success within its own budget, without execution or writes."""
+        async with (
+            asyncio.timeout(self._settings.run_supervision_lookup_timeout_seconds),
+            self._session_factory(
+                lease.tenant_id, lease.workspace_id, principal.user_id
+            ) as confirmation,
+        ):
+            actual = (
+                (
+                    await confirmation.execute(
+                        text("""
+                    SELECT r.status,r.output_ref,r.output_sha256,r.output_size_bytes,
+                           r.output_message_id,r.conversation_id,j.status AS job_status,
+                           j.lease_token,j.leased_until
+                    FROM runtime.runs r JOIN runtime.jobs j ON
+                      (j.tenant_id,j.workspace_id,j.run_id)=(r.tenant_id,r.workspace_id,r.id)
+                    WHERE r.tenant_id=:t AND r.workspace_id=:w AND r.id=:r AND j.id=:j
+                """),
+                        {
+                            "t": UUID(lease.tenant_id),
+                            "w": UUID(lease.workspace_id),
+                            "r": UUID(str(lease.run_id)),
+                            "j": UUID(lease.job_id),
+                        },
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            return not (
+                actual is None
+                or actual["status"] != "succeeded"
+                or actual["job_status"] != "done"
+                or actual["lease_token"] is not None
+                or actual["leased_until"] is not None
+                or (actual["conversation_id"] is not None and actual["output_message_id"] is None)
+                or (actual["output_ref"], actual["output_sha256"], actual["output_size_bytes"])
+                != (verified.output.ref, verified.output.sha256, verified.output.size_bytes)
+            )
 
     async def fail_execution(
         self,

@@ -97,6 +97,7 @@ def expect_completed(worker):
             if "FINALIZER_" in line
             or "SUPERVISOR:" in line
             or "DB_ERROR:" in line
+            or "CONFIRMATION_CANCEL:" in line
             or "Result finalization" in line
             or "Heartbeat" in line
             or "Graph invocation failed" in line
@@ -663,7 +664,9 @@ def test_context_limit_and_unsupported_capability_fail_before_dispatch(
         provider.close()
 
 
-@pytest.mark.parametrize("interruption", ["immediate", "supervisor", "heartbeat"])
+@pytest.mark.parametrize(
+    "interruption", ["immediate", "supervisor", "heartbeat", "confirmation", "drain"]
+)
 def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
     migrated_database, worker_services, tmp_path, monkeypatch, interruption
 ):
@@ -675,8 +678,17 @@ def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
         if interruption == "heartbeat":
             data["heartbeat_interval"] = 0.05
             packet.write_text(json.dumps(data))
+        elif interruption in {"supervisor", "drain"}:
+            # Isolate the supervisor notification from the independent heartbeat.
+            data.update(heartbeat_interval=120, lease_duration=120)
+            if interruption == "drain":
+                data["interrupt_outer_confirmation"] = True
+            packet.write_text(json.dumps(data))
+        elif interruption == "confirmation":
+            data["interrupt_confirmation"] = True
+            packet.write_text(json.dumps(data))
         parts = psycopg.conninfo.conninfo_to_dict(migrated_database["app_url"])
-        hold_ack = interruption != "immediate"
+        hold_ack = interruption in {"supervisor", "heartbeat", "drain"}
         relay = TerminalCommitAckRelay(parts["host"], int(parts["port"]), hold_ack=hold_ack)
         proxied = {
             **migrated_database,
@@ -696,7 +708,13 @@ def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
             while worker.wait(marker) != "stopped":
                 pass
             relay.release_ack.set()
+        if interruption == "confirmation":
+            assert worker.wait("CONFIRMATION_CANCEL:") == "sent"
+        elif interruption == "drain":
+            assert worker.wait("CONFIRMATION_CANCEL:") == "outer"
         expect_completed(worker)
+        if interruption == "confirmation":
+            assert "CONFIRMATION_CANCEL:sent" in worker.diagnostics
         assert relay.dropped.is_set(), "Positive control: exact terminal COMMIT ACK was dropped"
         assert len(provider.calls) == 1
         with psycopg.connect(migrated_database["owner_url"]) as conn:
