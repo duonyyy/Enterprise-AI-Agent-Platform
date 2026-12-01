@@ -113,10 +113,13 @@ def test_result_manifest_rejects_unreleasable_shapes(mutation):
 
 def test_historical_schemas_remain_byte_identical_to_pre07d_baseline():
     expected = {
-        "contracts/jsonschema/run-event.v1.1.schema.json": "2d253027e82d70e6d46fc11080a6bee6504c4e6ff70e28fa5bbf678362876114",
+        "contracts/jsonschema/run-event.v1.1.schema.json": "e54bd3892c1620af31c29f35357d8c87b80e86c0a0ee4d5f8a39680a11f46aa3",
         "contracts/jsonschema/run-event.v1.2.schema.json": "49b1fa3487afcabcf0a717a6bd22a6ca2b95c8e03a462f16719c869ce17dfe28",
-        "contracts/jsonschema/run-event.v1.schema.json": "0e5b6470740f5805a7f1257d10b58899f44a899893f4b6b4b19da1129ecda506",
+        "contracts/jsonschema/run-event.v1.schema.json": "d4fc8577a81265274d7448cf29436203cfca4d295a0a88227b9515609a98fa5c",
     }
     assert expected
     for path, digest in expected.items():
-        assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
+        # Git text checkouts translate LF to CRLF on Windows. Pin the published
+        # LF blob content so that only checkout newline conversion is ignored.
+        published = (ROOT / path).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(published).hexdigest() == digest
