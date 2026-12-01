@@ -78,6 +78,8 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         invocation: Awaitable[ResultT],
         principal: RuntimePrincipal,
         lease: LeaseIdentity,
+        *,
+        allow_confirmed_completion: bool = False,
     ) -> ResultT:
         async def invoke() -> ResultT:
             return await invocation
@@ -98,20 +100,34 @@ class LangGraphRunExecutor(AsyncRunExecutor):
 
         work = asyncio.create_task(invoke())
         supervisor = asyncio.create_task(monitor())
-        interrupted: LostLeaseError | TimeoutError | None = None
+        interrupted: LostLeaseError | TimeoutError | asyncio.CancelledError | None = None
         try:
             done, _ = await asyncio.wait((work, supervisor), return_when=asyncio.FIRST_COMPLETED)
             if work in done:
                 return await work
             await supervisor
             raise LostLeaseError("Execution supervision stopped")
-        except (LostLeaseError, TimeoutError) as exc:
+        except (LostLeaseError, TimeoutError, asyncio.CancelledError) as exc:
             interrupted = exc
         finally:
             for task in (work, supervisor):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(work, supervisor, return_exceptions=True)
+        if allow_confirmed_completion and not work.cancelled() and work.exception() is None:
+            confirmed = work.result()
+            if (
+                isinstance(confirmed, ExecutionDisposition)
+                and confirmed.disposition == ExecutionDispositionType.COMPLETED
+                and confirmed.terminal
+                and confirmed.lease_identity == lease
+            ):
+                # Our own success commit clears the lease before its ACK reaches
+                # this worker. Only the finalizer's exact durable confirmation
+                # may win that race; graph completion never grants success.
+                return confirmed
+        if isinstance(interrupted, asyncio.CancelledError):
+            raise interrupted
         # Release the cancelled task's PG locks before attempting a due-timeout
         # closure. A stale lease cannot write this transition.
         async with asyncio.timeout(self._settings.run_supervision_lookup_timeout_seconds):
@@ -337,6 +353,7 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                         ),
                         principal,
                         lease,
+                        allow_confirmed_completion=True,
                     )
                 else:
                     assert self._finalizer is not None

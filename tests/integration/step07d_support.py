@@ -103,14 +103,27 @@ class ControlledProvider:
 class TerminalCommitAckRelay(CommitAckRelay):
     """Drop ACK only on the connection that actually writes terminal success."""
 
-    def __init__(self, host, port):
+    def __init__(self, host, port, *, hold_ack=False):
         self.terminals = set()
         self.guard = threading.Lock()
+        self.commit_observed = threading.Event()
+        self.release_ack = threading.Event()
+        if not hold_ack:
+            self.release_ack.set()
         super().__init__(host, port)
 
     def should_drop(self, source):
         with self.guard:
-            return self.armed.is_set() and source in self.terminals
+            selected = self.armed.is_set() and source in self.terminals
+        if selected:
+            self.commit_observed.set()
+            if not self.release_ack.wait(10):
+                raise TimeoutError("Owned terminal ACK barrier was not released")
+        return selected
+
+    def close(self):
+        self.release_ack.set()
+        super().close()
 
     def pipe(self, source, target):
         if source.getpeername() == self.target:

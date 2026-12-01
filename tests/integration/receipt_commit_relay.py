@@ -37,7 +37,7 @@ class CommitAckRelay(OwnedRelay):
                         break
                     message = bytes(pending[: length + 1])
                     del pending[: length + 1]
-                    if self.should_drop(source) and message == b"C\x00\x00\x00\x0bCOMMIT\x00":
+                    if message == b"C\x00\x00\x00\x0bCOMMIT\x00" and self.should_drop(source):
                         self.armed.clear()
                         self.dropped.set()
                         source.shutdown(socket.SHUT_RDWR)

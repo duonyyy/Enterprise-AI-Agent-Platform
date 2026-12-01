@@ -94,7 +94,11 @@ def expect_completed(worker):
         [
             line
             for line in worker.diagnostics
-            if "FINALIZER_ERROR:" in line
+            if "FINALIZER_" in line
+            or "SUPERVISOR:" in line
+            or "DB_ERROR:" in line
+            or "Result finalization" in line
+            or "Heartbeat" in line
             or "Graph invocation failed" in line
             or "supervis" in line
             or "node execution" in line
@@ -659,16 +663,21 @@ def test_context_limit_and_unsupported_capability_fail_before_dispatch(
         provider.close()
 
 
+@pytest.mark.parametrize("interruption", ["immediate", "supervisor", "heartbeat"])
 def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
-    migrated_database, worker_services, tmp_path, monkeypatch
+    migrated_database, worker_services, tmp_path, monkeypatch, interruption
 ):
     provider = Provider()
     worker = relay = None
     monkeypatch.setenv("PGSSLMODE", "disable")  # Owned plaintext loopback protocol relay only.
     try:
         packet, data = seed_worker(migrated_database, worker_services, tmp_path, provider)
+        if interruption == "heartbeat":
+            data["heartbeat_interval"] = 0.05
+            packet.write_text(json.dumps(data))
         parts = psycopg.conninfo.conninfo_to_dict(migrated_database["app_url"])
-        relay = TerminalCommitAckRelay(parts["host"], int(parts["port"]))
+        hold_ack = interruption != "immediate"
+        relay = TerminalCommitAckRelay(parts["host"], int(parts["port"]), hold_ack=hold_ack)
         proxied = {
             **migrated_database,
             "app_url": psycopg.conninfo.make_conninfo(
@@ -679,6 +688,14 @@ def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
         worker.wait("BARRIER:terminal_tx")
         relay.armed.set()
         (tmp_path / "terminal_tx.release").touch()
+        if hold_ack:
+            assert relay.commit_observed.wait(5), (
+                "Terminal COMMIT must be durable before supervision"
+            )
+            marker = "HEARTBEAT:" if interruption == "heartbeat" else "SUPERVISOR:"
+            while worker.wait(marker) != "stopped":
+                pass
+            relay.release_ack.set()
         expect_completed(worker)
         assert relay.dropped.is_set(), "Positive control: exact terminal COMMIT ACK was dropped"
         assert len(provider.calls) == 1

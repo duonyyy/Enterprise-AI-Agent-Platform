@@ -216,6 +216,13 @@ async def main():
     worker = None
     try:
 
+        class ObservedWorker(JobWorker):
+            def extend_lease(self, job):
+                active = super().extend_lease(job)
+                if not active:
+                    print("HEARTBEAT:stopped", flush=True)
+                return active
+
         async def live(candidate):
             return await revalidate_runtime_authorization(
                 candidate, required_scope="run:start", session_factory=scoped, settings=settings
@@ -259,6 +266,9 @@ async def main():
                 in_finalization = True
                 try:
                     result = await finalizer.finalize(command, state, principal, active_saver)
+                except asyncio.CancelledError:
+                    print("FINALIZER_CANCELLED", flush=True)
+                    raise
                 except Exception as exc:
                     import traceback
 
@@ -295,11 +305,12 @@ async def main():
                 result_finalizer=ObservedFinalizer(),
                 settings=settings,
             )
-            worker = JobWorker(
+            worker = ObservedWorker(
                 database_url=os.environ["FIXTURE_SYNC_DATABASE"],
                 tenant_id=tenant,
                 workspace_id=workspace,
                 worker_id="owned-" + str(os.getpid()),
+                heartbeat_interval_seconds=packet.get("heartbeat_interval", 5.0),
                 async_run_executor=executor,
                 require_execution_authority=True,
             )

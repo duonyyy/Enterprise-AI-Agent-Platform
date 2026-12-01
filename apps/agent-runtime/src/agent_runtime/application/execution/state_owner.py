@@ -5,6 +5,7 @@ Replaces legacy scattered _set_run_status / _complete / _fail paths for the RUN 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 from collections.abc import Callable
@@ -576,12 +577,21 @@ class ExecutionStateOwner:
                         },
                     )
                 ).scalar_one()
-        except (SQLAlchemyError, RuntimeDatabaseUnavailable, OSError, TimeoutError):
+        except (
+            SQLAlchemyError,
+            RuntimeDatabaseUnavailable,
+            OSError,
+            TimeoutError,
+            asyncio.CancelledError,
+        ):
             # A failed COMMIT ACK is ambiguous. Confirm the exact terminal
             # receipt using a new scoped session; never rerun generation.
-            async with self._session_factory(
-                lease.tenant_id, lease.workspace_id, principal.user_id
-            ) as confirmation:
+            async with (
+                asyncio.timeout(self._settings.run_supervision_lookup_timeout_seconds),
+                self._session_factory(
+                    lease.tenant_id, lease.workspace_id, principal.user_id
+                ) as confirmation,
+            ):
                 actual = (
                     (
                         await confirmation.execute(
