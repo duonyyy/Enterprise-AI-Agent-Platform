@@ -1,38 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import vm from "node:vm";
 import { AgentRequestScope, AgentPromotionScope, AgentPublishScope, AgentValidationScope, mergeAgentDraftEdits, extractEditsFromSpec, calculateThreeWayDraftDiff } from "../src/lib/agent-draft-state.ts";
 
-const require = createRequire(new URL("../package.json", import.meta.url));
-const ts = require("typescript");
-const source = readFileSync(new URL("../src/app/(console)/w/[workspaceId]/agents/page.tsx", import.meta.url), "utf8");
-const parsed = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-
-// Execute the actual page handlers. Do not recreate their control flow in the test.
-function loadHandlers(context: Record<string, unknown>, names: string[], fileName = "page.tsx") {
-  const activeSource = fileName === "page.tsx" ? parsed : ts.createSourceFile(fileName,
-    readFileSync(new URL(`../src/app/(console)/w/[workspaceId]/agents/${fileName}`, import.meta.url), "utf8"),
-    ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const declarations = new Map<string, string>();
-  function visit(node: any) {
-    if (ts.isVariableStatement(node)) {
-      for (const declaration of node.declarationList.declarations) {
-        if (names.includes(declaration.name.getText(activeSource))) {
-          declarations.set(declaration.name.getText(activeSource), node.getText(activeSource));
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(activeSource);
-  assert.equal(declarations.size, names.length);
-  const script = [...declarations.values()].join("\n") + `\nglobalThis.handlers = {${names.join(",")}};`;
-  vm.createContext(context);
-  vm.runInContext(ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
-  return (context as any).handlers;
-}
+import { loadHandlers } from "./helpers/agent-handlers.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

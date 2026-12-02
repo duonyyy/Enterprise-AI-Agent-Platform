@@ -14,7 +14,8 @@ import {
 } from "@enterprise/ui";
 import { AgentDraftMetadata } from "@enterprise/api-client";
 
-export type ViewState = "ready" | "loading" | "empty" | "error" | "forbidden" | "stale";
+export type { AgentListViewState as ViewState } from "../../../../../features/agents/types";
+import type { AgentListViewState as ViewState } from "../../../../../features/agents/types";
 export type ViewMode = "table" | "grid";
 export type ExecutionMode = "fixed_plan" | "planner_based" | "react";
 

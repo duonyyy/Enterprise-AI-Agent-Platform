@@ -13,6 +13,7 @@ Requirements:
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import uuid4
 
 from agent_contracts.manifest import (
@@ -22,18 +23,13 @@ from agent_contracts.manifest import (
 from control_api.modules.agents.repositories.agent_repository import (
     _MODEL_SETTINGS_ALLOWLIST,
     _MODEL_SETTINGS_DENYLIST,
+    extract_effective_model_settings,
 )
 
 
-def _build_manifest_with_model_settings(settings: dict[str, any]) -> dict[str, any]:
-    """Helper to simulate model_dict construction during publish."""
-    effective_settings: dict[str, any] = {}
-    for key, value in settings.items():
-        lower_key = key.lower()
-        if any(deny in lower_key for deny in _MODEL_SETTINGS_DENYLIST):
-            continue
-        if key in _MODEL_SETTINGS_ALLOWLIST:
-            effective_settings[key] = value
+def _build_manifest_with_model_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Build the manifest with the production publication policy."""
+    effective_settings = extract_effective_model_settings(settings)
 
     model_id = "00000000-0000-0000-0000-000000000001"
     model_dict = {
@@ -105,10 +101,12 @@ class TestModelSettingsSnapshot:
     def test_unapproved_setting_is_ignored(self) -> None:
         agent_id = uuid4()
         m1 = _build_manifest_with_model_settings({"temperature": 0.5})
-        m2 = _build_manifest_with_model_settings({
-            "temperature": 0.5,
-            "custom_internal_debug_flag": True,  # Not in allowlist
-        })
+        m2 = _build_manifest_with_model_settings(
+            {
+                "temperature": 0.5,
+                "custom_internal_debug_flag": True,  # Not in allowlist
+            }
+        )
         m1["agentId"] = str(agent_id)
         m2["agentId"] = str(agent_id)
 
@@ -167,9 +165,9 @@ class TestModelSettingsSnapshot:
         }
         effective = extract_effective_model_settings(settings)
         assert "api_key" not in effective
-        assert effective["response_format"]["json_schema"]["schema"]["properties"]["total_tokens"] == {
-            "type": "integer"
-        }
+        assert effective["response_format"]["json_schema"]["schema"]["properties"][
+            "total_tokens"
+        ] == {"type": "integer"}
         assert effective["stop_sequences"] == ["</secret_section>", "Password:", "---END---"]
 
     def test_rf04_06_rejects_credential_bearing_response_format_and_stop_sequences(self) -> None:

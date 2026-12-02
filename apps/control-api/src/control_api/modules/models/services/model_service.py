@@ -7,13 +7,7 @@ import re
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from control_api.core.audit import AuditEventWrite, write_audit_event
-from control_api.modules.agents.repositories.agent_repository import (
-    _MODEL_SETTINGS_ALLOWLIST,
-    _MODEL_SETTINGS_DENYLIST,
-)
 from control_api.modules.models.dto.requests import (
     CreateModelConfigDTO,
     UpdateModelConfigDTO,
@@ -27,7 +21,12 @@ from control_api.modules.models.models.errors import (
     ModelConfigValidationError,
 )
 from control_api.modules.models.models.models import ModelConfig
+from control_api.modules.models.models.settings_policy import (
+    MODEL_SETTINGS_ALLOWLIST,
+    MODEL_SETTINGS_DENYLIST,
+)
 from control_api.modules.models.repositories.model_repository import ModelRepository
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -38,17 +37,22 @@ _NAME_REGEX: Final = re.compile(r"^[a-zA-Z0-9_\-\.\s]{1,128}$")
 def _validate_settings_payload(settings: dict[str, Any]) -> dict[str, Any]:
     """Validate settings payload: strictly reject credentials and unapproved keys."""
     if not isinstance(settings, dict):
-        raise ModelConfigValidationError("Model settings must be a JSON object", code="invalid_settings")
+        raise ModelConfigValidationError(
+            "Model settings must be a JSON object", code="invalid_settings"
+        )
 
     sanitized: dict[str, Any] = {}
     for key, value in settings.items():
         lower_key = key.lower()
-        if any(deny in lower_key for deny in _MODEL_SETTINGS_DENYLIST):
+        # Approved field names such as max_output_tokens describe a budget, not a credential.
+        if key not in MODEL_SETTINGS_ALLOWLIST and any(
+            deny in lower_key for deny in MODEL_SETTINGS_DENYLIST
+        ):
             raise ModelConfigValidationError(
                 f"Model setting '{key}' contains forbidden credential pattern",
                 code="credential_exposure_rejected",
             )
-        if key not in _MODEL_SETTINGS_ALLOWLIST:
+        if key not in MODEL_SETTINGS_ALLOWLIST:
             raise ModelConfigValidationError(
                 f"Model setting '{key}' is not in the approved settings allowlist",
                 code="unapproved_model_setting",
@@ -67,15 +71,15 @@ class ModelService:
     def _to_dto(self, entity: ModelConfig) -> ModelConfigDTO:
         return ModelConfigDTO(
             id=entity.id,
-            tenantId=entity.tenant_id,
-            workspaceId=entity.workspace_id,
+            tenant_id=entity.tenant_id,
+            workspace_id=entity.workspace_id,
             name=entity.name,
             provider=entity.provider,
-            providerModelId=entity.provider_model_id,
+            provider_model_id=entity.provider_model_id,
             status=entity.status,
             settings=entity.settings,
-            secretRef=entity.secret_ref,
-            createdAt=entity.created_at,
+            secret_ref=entity.secret_ref,
+            created_at=entity.created_at,
         )
 
     async def create_model_config(
@@ -183,8 +187,8 @@ class ModelService:
         )
         return ModelConfigPageDTO(
             items=[self._to_dto(c) for c in configs],
-            nextCursor=next_cursor,
-            totalCount=total,
+            next_cursor=next_cursor,
+            total_count=total,
         )
 
     async def update_model_config(

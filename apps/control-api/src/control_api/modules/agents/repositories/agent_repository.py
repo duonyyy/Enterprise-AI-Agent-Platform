@@ -11,8 +11,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import math
-import re
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,7 +18,6 @@ from uuid import UUID, uuid4
 from agent_contracts.manifest import (
     CanonicalizationError,
     build_agent_manifest,
-    canonicalize_json,
     compute_bundle_sha256,
 )
 from agent_contracts.validation import AgentSpecValidationError, validate_agent_spec_raw
@@ -41,6 +38,7 @@ from control_api.modules.agents.models.ports import (
     ResolvedSkillVersion,
     ResolvedToolVersion,
 )
+from control_api.modules.agents.models.publication_rules import require_supported_publication_tool
 from control_api.modules.agents.models.records import (
     AgentDraftEntity,
     AgentDraftMetadataEntity,
@@ -50,6 +48,14 @@ from control_api.modules.agents.models.records import (
     PromoteResultEntity,
     PublishResultEntity,
 )
+from control_api.modules.models.models.settings_policy import (
+    MODEL_SETTINGS_ALLOWLIST,
+    MODEL_SETTINGS_DENYLIST,
+    ModelSettingsPolicyError,
+)
+from control_api.modules.models.models.settings_policy import (
+    extract_effective_model_settings as snapshot_model_settings,
+)
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,163 +63,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 _PERMITTED_WRITE_ROLES = frozenset({"owner", "admin", "developer"})
-_SUPPORTED_TOOL_KINDS = frozenset({"builtin", "http"})
 
-# Approved non-secret model generation settings for manifest snapshot.
-# Secret values (api_key, credentials, tokens) are NEVER included.
-# This allowlist follows R04-SNAPSHOT; changes require manifest contract review.
-_MODEL_SETTINGS_ALLOWLIST = frozenset({
-    "temperature",
-    "top_p",
-    "top_k",
-    "max_output_tokens",
-    "frequency_penalty",
-    "presence_penalty",
-    "stop_sequences",
-    "response_format",
-    "seed",
-})
-
-_MODEL_SETTINGS_DENYLIST = frozenset({
-    "api_key", "api_secret", "token", "credential", "password",
-    "secret", "access_key", "private_key", "authorization", "x-api-key",
-})
-
-# JSON Schema map keywords whose immediate keys are output field/definition names,
-# not credential-bearing provider configuration keys (RF04-06).
-_JSON_SCHEMA_NAME_MAP_KEYS = frozenset({
-    "properties",
-    "patternProperties",
-    "dependentRequired",
-    "dependentSchemas",
-    "$defs",
-    "definitions",
-})
-
-# Patterns identifying actual embedded raw credential material in string values.
-_EMBEDDED_CREDENTIAL_PATTERNS = (
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
-    re.compile(r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
-    re.compile(r"\bbasic\s+[A-Za-z0-9+/=]{12,}", re.IGNORECASE),
-    re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
-    re.compile(
-        r"\b(?:api[_-]?key|api[_-]?secret|access[_-]?key|private[_-]?key|"
-        r"client[_-]?secret|password|passwd|auth[_-]?token|access[_-]?token|"
-        r"refresh[_-]?token|secret[_-]?key)\s*[:=]\s*[\"']?[A-Za-z0-9._~+/=-]{8,}",
-        re.IGNORECASE,
-    ),
-)
-
-
-def _contains_embedded_credential(text_value: str) -> bool:
-    """Return True if a string value appears to contain raw credential material."""
-    return any(pattern.search(text_value) for pattern in _EMBEDDED_CREDENTIAL_PATTERNS)
-
-
-def _validate_response_format_node(
-    node: Any,
-    *,
-    in_schema: bool,
-    is_name_map: bool,
-) -> None:
-    """Recursively validate response_format while distinguishing schema field names from config keys."""
-    if isinstance(node, str):
-        if _contains_embedded_credential(node):
-            raise AgentValidationError(
-                "Setting 'response_format' contains forbidden embedded credential material",
-                code="invalid_model_setting",
-            )
-        return
-    if isinstance(node, list):
-        for item in node:
-            _validate_response_format_node(item, in_schema=in_schema, is_name_map=False)
-        return
-    if isinstance(node, dict):
-        for k, v in node.items():
-            k_str = str(k)
-            k_lower = k_str.lower()
-            if not is_name_map and any(deny in k_lower for deny in _MODEL_SETTINGS_DENYLIST):
-                raise AgentValidationError(
-                    f"Forbidden key in response_format: '{k_str}'",
-                    code="invalid_model_setting",
-                )
-            if is_name_map:
-                _validate_response_format_node(v, in_schema=True, is_name_map=False)
-            else:
-                child_in_schema = in_schema or (k_str == "schema")
-                child_is_name_map = child_in_schema and (k_str in _JSON_SCHEMA_NAME_MAP_KEYS)
-                _validate_response_format_node(
-                    v,
-                    in_schema=child_in_schema,
-                    is_name_map=child_is_name_map,
-                )
-
-
-def _validate_snapshot_setting(key: str, value: Any) -> Any:
-    """Validate snapshot setting type, bounds, canonicalizability, and ensure no secrets."""
-    if key in ("temperature", "top_p", "frequency_penalty", "presence_penalty"):
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            raise AgentValidationError(f"Setting '{key}' must be a number", code="invalid_model_setting")
-        if not math.isfinite(value):
-            raise AgentValidationError(f"Setting '{key}' must be finite", code="invalid_model_setting")
-        if key == "temperature" and not (0.0 <= value <= 2.0):
-            raise AgentValidationError(f"Setting '{key}' out of range [0.0, 2.0]", code="invalid_model_setting")
-        if key == "top_p" and not (0.0 <= value <= 1.0):
-            raise AgentValidationError(f"Setting '{key}' out of range [0.0, 1.0]", code="invalid_model_setting")
-        if key in ("frequency_penalty", "presence_penalty") and not (-2.0 <= value <= 2.0):
-            raise AgentValidationError(f"Setting '{key}' out of range [-2.0, 2.0]", code="invalid_model_setting")
-        return value
-    if key in ("top_k", "max_output_tokens"):
-        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-            raise AgentValidationError(f"Setting '{key}' must be a positive integer", code="invalid_model_setting")
-        return value
-    if key == "seed":
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise AgentValidationError("Setting 'seed' must be an integer", code="invalid_model_setting")
-        return value
-    if key == "stop_sequences":
-        if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
-            raise AgentValidationError("Setting 'stop_sequences' must be a list of strings", code="invalid_model_setting")
-        for s in value:
-            if _contains_embedded_credential(s):
-                raise AgentValidationError(
-                    "Setting 'stop_sequences' contains forbidden embedded credential material",
-                    code="invalid_model_setting",
-                )
-        return value
-    if key == "response_format":
-        if isinstance(value, str):
-            if _contains_embedded_credential(value):
-                raise AgentValidationError(
-                    "Setting 'response_format' contains forbidden embedded credential material",
-                    code="invalid_model_setting",
-                )
-            return value
-        if isinstance(value, dict):
-            _validate_response_format_node(value, in_schema=False, is_name_map=False)
-            return value
-        raise AgentValidationError("Setting 'response_format' must be an object or string", code="invalid_model_setting")
-    return value
+# Compatibility for existing direct imports; policy ownership lives in Models.
+_MODEL_SETTINGS_ALLOWLIST = MODEL_SETTINGS_ALLOWLIST
+_MODEL_SETTINGS_DENYLIST = MODEL_SETTINGS_DENYLIST
 
 
 def extract_effective_model_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    """Filter model settings through the approved non-secret allowlist and validate values."""
-    effective_settings: dict[str, Any] = {}
-    for key, value in settings.items():
-        if key not in _MODEL_SETTINGS_ALLOWLIST:
-            continue
-        effective_settings[key] = _validate_snapshot_setting(key, value)
+    """Map model policy failures into the existing Agent publication contract."""
     try:
-        canonicalize_json(effective_settings)
-    except CanonicalizationError as exc:
-        raise AgentValidationError(
-            "Allowlisted model settings cannot be canonically serialized under RFC 8785",
-            code="invalid_model_setting",
-        ) from exc
-    return effective_settings
+        return snapshot_model_settings(settings)
+    except ModelSettingsPolicyError as exc:
+        raise AgentValidationError(str(exc), code=exc.code) from exc
 
 
 def _encode_cursor(created_at: datetime, agent_id: UUID) -> str:
@@ -899,7 +760,11 @@ class AgentRepository:
                     )
                     raise AgentDatabaseUnavailableError() from exc
             else:
-                has_access = bool(row["has_access"]) if (not for_share or row["visibility"] == "workspace") else False
+                has_access = (
+                    bool(row["has_access"])
+                    if (not for_share or row["visibility"] == "workspace")
+                    else False
+                )
 
             return ResolvedKnowledgeBase(
                 id=row["id"],
@@ -1142,13 +1007,7 @@ class AgentRepository:
             )
             if t_res is None:
                 raise AgentValidationError(f"Tool version '{t_uuid}' not found in workspace")
-            if t_res.kind not in _SUPPORTED_TOOL_KINDS:
-                raise AgentValidationError(
-                    "MCP tools are not supported"
-                    if t_res.kind == "mcp"
-                    else f"Tool kind '{t_res.kind}' is not supported",
-                    code="unsupported_capability",
-                )
+            require_supported_publication_tool(t_res.kind)
             if not t_res.has_invoke_grant:
                 raise AgentValidationError(
                     f"Caller role lacks invoke grant for tool '{t_res.tool_key}'"
@@ -1613,7 +1472,9 @@ class AgentRepository:
         next_cursor = None
         if has_more and page_rows:
             last_version = page_rows[-1]["version"]
-            next_cursor = base64.urlsafe_b64encode(str(last_version).encode("ascii")).decode("ascii")
+            next_cursor = base64.urlsafe_b64encode(str(last_version).encode("ascii")).decode(
+                "ascii"
+            )
 
         return items, next_cursor
 
@@ -1664,7 +1525,11 @@ class AgentRepository:
                 (
                     await session.execute(
                         text(query_sql),
-                        {"tenant_id": tenant_id, "workspace_id": workspace_id, "agent_id": agent_id},
+                        {
+                            "tenant_id": tenant_id,
+                            "workspace_id": workspace_id,
+                            "agent_id": agent_id,
+                        },
                     )
                 )
                 .mappings()
@@ -1734,7 +1599,11 @@ class AgentRepository:
                 (
                     await session.execute(
                         agent_stmt,
-                        {"tenant_id": tenant_id, "workspace_id": workspace_id, "agent_id": agent_id},
+                        {
+                            "tenant_id": tenant_id,
+                            "workspace_id": workspace_id,
+                            "agent_id": agent_id,
+                        },
                     )
                 )
                 .mappings()
@@ -1861,13 +1730,7 @@ class AgentRepository:
 
         for tr in tools_res:
             tool_kind = str(tr["kind"])
-            if tool_kind not in _SUPPORTED_TOOL_KINDS:
-                raise AgentValidationError(
-                    "MCP tools are not supported"
-                    if tool_kind == "mcp"
-                    else f"Tool kind '{tool_kind}' is not supported",
-                    code="unsupported_capability",
-                )
+            require_supported_publication_tool(tool_kind)
             if not tr["has_grant"]:
                 raise AgentValidationError(
                     f"Caller role lacks invoke grant for tool version '{tr['tool_version_id']}' in target version",
@@ -2096,138 +1959,72 @@ class AgentRepository:
                 logger.warning("Failed to insert publication pointer (%s)", type(exc).__name__)
                 raise AgentDatabaseUnavailableError() from exc
 
-            # Audit event
-            await write_audit_event(
-                session,
-                AuditEventWrite(
-                    tenant_id=tenant_id,
-                    workspace_id=workspace_id,
-                    actor_subject=str(actor_user_id),
-                    action="agent.promote",
-                    resource_type="agent_publication",
-                    resource_id=str(pub_id),
-                    outcome="succeeded",
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    details_redacted={
-                        "agent_id": str(agent_id),
-                        "environment": environment,
-                        "target_version_id": str(agent_version_id),
-                        "version": target_version_number,
-                        "previous_revision": 0,
-                        "new_revision": 1,
-                        "is_first": True,
-                        "is_rollback": False,
-                    },
-                ),
-            )
+            new_revision = 1
+            is_rollback = False
+            audit_previous: dict[str, Any] = {"previous_revision": 0}
+            event_previous: dict[str, Any] = {}
+        else:
+            # Case B: Existing pointer found
+            current_revision = int(pointer_res["revision"])
+            current_version_id = pointer_res["agent_version_id"]
+            current_version_number = int(pointer_res["current_version"])
 
-            # Outbox event
-            outbox_id = uuid4()
-            outbox_payload = {
-                "id": str(outbox_id),
-                "type": "agent.promoted",
-                "aggregate_id": str(agent_id),
-                "publication_id": str(pub_id),
-                "environment": environment,
-                "version": target_version_number,
-                "agent_version_id": str(agent_version_id),
-                "revision": 1,
-                "is_first": True,
-                "is_rollback": False,
-            }
-            outbox_envelope = {
-                "id": str(outbox_id),
-                "topic": "catalog.agent.events",
-                "partition_key": f"{tenant_id}:{workspace_id}",
-                "headers": {},
-                "data": outbox_payload,
-            }
+            if current_revision != expected_publication_revision:
+                raise AgentStaleRevisionError(
+                    f"Stale publication revision: expected revision {expected_publication_revision} "
+                    f"but current revision is {current_revision}",
+                    code="stale_revision",
+                )
+
+            if current_version_id == agent_version_id:
+                # Authorized NO-OP: target version is already active at this revision
+                return PromoteResultEntity(
+                    publication_id=pointer_res["id"],
+                    agent_id=agent_id,
+                    agent_version_id=agent_version_id,
+                    version=target_version_number,
+                    environment=environment,
+                    revision=current_revision,
+                    bundle_sha256=target_bundle_sha256,
+                    published_at=pointer_res["published_at"],
+                    is_noop=True,
+                )
+
+            # Target version is different (upgrade or rollback)
+            new_revision = current_revision + 1
+            is_rollback = target_version_number < current_version_number
+
+            update_stmt = text(
+                "UPDATE catalog.agent_publications "
+                "SET agent_version_id = :agent_version_id, revision = :new_revision, published_at = :published_at "
+                "WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :id"
+            )
             try:
                 await session.execute(
-                    text(
-                        "INSERT INTO integration.outbox_events ("
-                        "    tenant_id, workspace_id, id, aggregate_type, aggregate_id, event_type, payload, state"
-                        ") VALUES ("
-                        "    :tenant_id, :workspace_id, :id, 'agent', :aggregate_id, 'agent.promoted', "
-                        "    CAST(:payload AS jsonb), 'pending'"
-                        ")"
-                    ),
+                    update_stmt,
                     {
                         "tenant_id": tenant_id,
                         "workspace_id": workspace_id,
-                        "id": outbox_id,
-                        "aggregate_id": agent_id,
-                        "payload": json.dumps(outbox_envelope),
+                        "id": pointer_res["id"],
+                        "agent_version_id": agent_version_id,
+                        "new_revision": new_revision,
+                        "published_at": now_dt,
                     },
                 )
             except SQLAlchemyError as exc:
-                logger.warning("Failed to insert outbox event (%s)", type(exc).__name__)
+                logger.warning("Failed to update publication pointer (%s)", type(exc).__name__)
                 raise AgentDatabaseUnavailableError() from exc
 
-            return PromoteResultEntity(
-                publication_id=pub_id,
-                agent_id=agent_id,
-                agent_version_id=agent_version_id,
-                version=target_version_number,
-                environment=environment,
-                revision=1,
-                bundle_sha256=target_bundle_sha256,
-                published_at=now_dt,
-                is_noop=False,
-            )
-
-        # Case B: Existing pointer found
-        current_revision = int(pointer_res["revision"])
-        current_version_id = pointer_res["agent_version_id"]
-        current_version_number = int(pointer_res["current_version"])
-
-        if current_revision != expected_publication_revision:
-            raise AgentStaleRevisionError(
-                f"Stale publication revision: expected revision {expected_publication_revision} "
-                f"but current revision is {current_revision}",
-                code="stale_revision",
-            )
-
-        if current_version_id == agent_version_id:
-            # Authorized NO-OP: target version is already active at this revision
-            return PromoteResultEntity(
-                publication_id=pointer_res["id"],
-                agent_id=agent_id,
-                agent_version_id=agent_version_id,
-                version=target_version_number,
-                environment=environment,
-                revision=current_revision,
-                bundle_sha256=target_bundle_sha256,
-                published_at=pointer_res["published_at"],
-                is_noop=True,
-            )
-
-        # Target version is different (upgrade or rollback)
-        new_revision = current_revision + 1
-        is_rollback = target_version_number < current_version_number
-
-        update_stmt = text(
-            "UPDATE catalog.agent_publications "
-            "SET agent_version_id = :agent_version_id, revision = :new_revision, published_at = :published_at "
-            "WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :id"
-        )
-        try:
-            await session.execute(
-                update_stmt,
-                {
-                    "tenant_id": tenant_id,
-                    "workspace_id": workspace_id,
-                    "id": pointer_res["id"],
-                    "agent_version_id": agent_version_id,
-                    "new_revision": new_revision,
-                    "published_at": now_dt,
-                },
-            )
-        except SQLAlchemyError as exc:
-            logger.warning("Failed to update publication pointer (%s)", type(exc).__name__)
-            raise AgentDatabaseUnavailableError() from exc
-
+            pub_id = pointer_res["id"]
+            audit_previous = {
+                "previous_version_id": str(current_version_id),
+                "previous_version": current_version_number,
+                "previous_revision": current_revision,
+            }
+            event_previous = {
+                "previous_version": current_version_number,
+                "previous_revision": current_revision,
+            }
         # Audit event
         await write_audit_event(
             session,
@@ -2237,20 +2034,18 @@ class AgentRepository:
                 actor_subject=str(actor_user_id),
                 action="agent.promote",
                 resource_type="agent_publication",
-                resource_id=str(pointer_res["id"]),
+                resource_id=str(pub_id),
                 outcome="succeeded",
                 request_id=request_id,
                 trace_id=trace_id,
                 details_redacted={
                     "agent_id": str(agent_id),
                     "environment": environment,
-                    "previous_version_id": str(current_version_id),
+                    **audit_previous,
                     "target_version_id": str(agent_version_id),
-                    "previous_version": current_version_number,
                     "version": target_version_number,
-                    "previous_revision": current_revision,
                     "new_revision": new_revision,
-                    "is_first": False,
+                    "is_first": pointer_res is None,
                     "is_rollback": is_rollback,
                 },
             ),
@@ -2262,14 +2057,13 @@ class AgentRepository:
             "id": str(outbox_id),
             "type": "agent.promoted",
             "aggregate_id": str(agent_id),
-            "publication_id": str(pointer_res["id"]),
+            "publication_id": str(pub_id),
             "environment": environment,
-            "previous_version": current_version_number,
+            **event_previous,
             "version": target_version_number,
             "agent_version_id": str(agent_version_id),
-            "previous_revision": current_revision,
             "revision": new_revision,
-            "is_first": False,
+            "is_first": pointer_res is None,
             "is_rollback": is_rollback,
         }
         outbox_envelope = {
@@ -2302,7 +2096,7 @@ class AgentRepository:
             raise AgentDatabaseUnavailableError() from exc
 
         return PromoteResultEntity(
-            publication_id=pointer_res["id"],
+            publication_id=pub_id,
             agent_id=agent_id,
             agent_version_id=agent_version_id,
             version=target_version_number,

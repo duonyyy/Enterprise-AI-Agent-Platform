@@ -2,10 +2,10 @@
 Knowledge utilities and scoped E5/Qdrant retrieval adapters.
 """
 
+from typing import TYPE_CHECKING
+
 from .citation_verifier import CitationVerifier, InvalidCitationError
-from .delta_audit_ledger import DeltaAuditLedger
 from .embeddings import E5EmbeddingModel, EmbeddingUnavailable
-from .feast_store import FeastDualStore
 from .hybrid_retriever import HybridRetriever
 from .ingestion_quarantine import (
     IngestionBatchResult,
@@ -22,6 +22,28 @@ from .retrieval_types import (
     RetrievalScope,
     RetrievalUnavailable,
 )
+
+if TYPE_CHECKING:
+    from .delta_audit_ledger import DeltaAuditLedger
+    from .feast_store import FeastDualStore
+
+
+def __getattr__(name: str) -> object:
+    """Retain explicit lab imports without loading them on retrieval startup."""
+    if name == "DeltaAuditLedger":
+        from .delta_audit_ledger import DeltaAuditLedger
+
+        return DeltaAuditLedger
+    if name == "FeastDualStore":
+        from .feast_store import FeastDualStore
+
+        return FeastDualStore
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
     "CitationVerifier",

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -258,8 +258,10 @@ class ReceiptWorkerExecutor:
                 ): self._key
             }
         )
-        objects = create_object_store(settings)
-        try:
+        async with AsyncExitStack() as resources:
+            resources.callback(keys.close)
+            objects = create_object_store(settings)
+            resources.push_async_callback(objects.aclose)
             receipts = EncryptedResponseStore(
                 store=objects,
                 bucket=settings.s3_bucket,
@@ -294,9 +296,6 @@ class ReceiptWorkerExecutor:
                     ),
                 )
                 return await executor.execute(command)
-        finally:
-            await objects.aclose()
-            keys.close()
 
 
 def create_receipt_worker_executor(
