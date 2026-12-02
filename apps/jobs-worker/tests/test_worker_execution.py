@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ast
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from agent_runtime import execution_api
 from agent_runtime.application.execution.grant import ExecutionKeyUnavailableError
 from agent_runtime.execution_api import (
     SentinelRunExecutor,
@@ -23,6 +25,109 @@ from platform_common.execution import (
     ExecutionDispositionType,
     LeaseIdentity,
 )
+from pydantic import ValidationError
+
+
+@pytest.fixture
+def worker_boot_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Exercise real settings parsing without local .env, cached settings or services."""
+    environment = {
+        "DATABASE_URL": "postgresql+psycopg://fixture:fixture@127.0.0.1:1/not_connected",
+        "WORKER_TENANT_ID": "00000000-0000-0000-0000-000000000001",
+        "WORKER_WORKSPACE_ID": "00000000-0000-0000-0000-000000000002",
+        "RUN_EXECUTION_GRANTS_ENABLED": "true",
+        "RUN_EXECUTION_KEY": "00" * 32,
+    }
+    monkeypatch.setattr(execution_api, "get_settings", lambda: RuntimeSettings(_env_file=None))
+    with patch.dict(os.environ, environment, clear=True):
+        yield
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["disabled", "enabled"])
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ({}, (30, 5, 3, 2)),
+        (
+            {
+                "RUN_LEASE_DURATION_SECONDS": "60",
+                "RUN_HEARTBEAT_INTERVAL_SECONDS": "7",
+                "RUN_MAX_CLAIM_ATTEMPTS": "2",
+                "RUN_WORKSPACE_CONCURRENCY_CAP": "4",
+            },
+            (60, 7, 2, 4),
+        ),
+    ],
+    ids=["defaults", "configured"],
+)
+def test_worker_boot_uses_validated_configuration_without_enabling_extra_jobs(
+    worker_boot_environment: None,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    configured: dict[str, str],
+    expected: tuple[int, int, int, int],
+) -> None:
+    for name, value in configured.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RUN_WORKER_EXECUTION_ENABLED", str(enabled).lower())
+    executor = AsyncMock()
+    factory = MagicMock(return_value=executor)
+    monkeypatch.setattr(execution_api, "create_receipt_worker_executor", factory)
+
+    worker = JobWorker.from_environment()
+    try:
+        assert (
+            worker.lease_duration_seconds,
+            worker.heartbeat_interval_seconds,
+            worker.max_attempts,
+            worker.workspace_concurrency_cap,
+        ) == expected
+        assert worker.require_execution_authority is True
+        assert worker._run_executor is None
+        assert worker._async_run_executor is (executor if enabled else None)
+        assert worker._claimable_job_types() == ((JobType.RUN.value,) if enabled else ())
+        if enabled:
+            factory.assert_called_once_with(worker.tenant_id, worker.workspace_id)
+        else:
+            factory.assert_not_called()
+    finally:
+        worker._engine.dispose()
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["disabled", "enabled"])
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("RUN_LEASE_DURATION_SECONDS", "29"),
+        ("RUN_LEASE_DURATION_SECONDS", "121"),
+        ("RUN_HEARTBEAT_INTERVAL_SECONDS", "0"),
+        ("RUN_HEARTBEAT_INTERVAL_SECONDS", "11"),
+        ("RUN_MAX_CLAIM_ATTEMPTS", "0"),
+        ("RUN_MAX_CLAIM_ATTEMPTS", "4"),
+        ("RUN_WORKSPACE_CONCURRENCY_CAP", "0"),
+        ("RUN_WORKSPACE_CONCURRENCY_CAP", "11"),
+        ("RUN_LEASE_DURATION_SECONDS", "invalid"),
+    ],
+)
+def test_worker_boot_rejects_invalid_configuration_before_creating_resources(
+    worker_boot_environment: None,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv("RUN_WORKER_EXECUTION_ENABLED", str(enabled).lower())
+    monkeypatch.setenv(name, value)
+    factory = MagicMock()
+    engine_factory = MagicMock()
+    monkeypatch.setattr(execution_api, "create_receipt_worker_executor", factory)
+    monkeypatch.setattr("jobs_worker.worker.create_engine", engine_factory)
+
+    with pytest.raises(ValidationError, match=name.lower()):
+        JobWorker.from_environment()
+
+    factory.assert_not_called()
+    engine_factory.assert_not_called()
 
 
 def test_worker_source_import_boundary_isolation() -> None:

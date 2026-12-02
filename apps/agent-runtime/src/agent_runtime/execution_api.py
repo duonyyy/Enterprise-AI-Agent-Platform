@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from uuid import UUID
 
 from platform_common.execution import (
@@ -63,6 +64,27 @@ from agent_runtime.persistence.object_store import create_object_store
 from agent_runtime.settings import RuntimeSettings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerConfiguration:
+    """Validated queue settings exposed without leaking Runtime internals or secrets."""
+
+    lease_duration_seconds: int
+    heartbeat_interval_seconds: int
+    max_attempts: int
+    workspace_concurrency_cap: int
+
+
+def get_worker_configuration() -> WorkerConfiguration:
+    """Read the existing Runtime settings bounds even when RUN execution is disabled."""
+    settings = get_settings()
+    return WorkerConfiguration(
+        lease_duration_seconds=settings.run_lease_duration_seconds,
+        heartbeat_interval_seconds=settings.run_heartbeat_interval_seconds,
+        max_attempts=settings.run_max_claim_attempts,
+        workspace_concurrency_cap=settings.run_workspace_concurrency_cap,
+    )
 
 
 async def close_execution_resources() -> None:
@@ -300,6 +322,7 @@ __all__ = [
     "PostgresCheckpointSaver",
     "RunAlreadyTerminalError",
     "SentinelRunExecutor",
+    "WorkerConfiguration",
     "build_execution_graph",
     "build_thread_id",
     "close_execution_resources",
@@ -308,6 +331,7 @@ __all__ = [
     "create_langgraph_executor",
     "create_receipt_worker_executor",
     "create_sentinel_executor",
+    "get_worker_configuration",
     "parse_thread_id",
     "reclaim_run_leases",
     "validate_execution_configuration",
