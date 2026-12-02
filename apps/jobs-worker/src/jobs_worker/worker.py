@@ -140,16 +140,18 @@ class JobWorker:
 
     @classmethod
     def from_environment(cls) -> JobWorker:
+        # Composition boundary: Runtime owns validation; worker imports only its public facade.
+        from agent_runtime.execution_api import (
+            create_receipt_worker_executor,
+            get_worker_configuration,
+            validate_execution_configuration,
+        )
+
+        configuration = get_worker_configuration()
         run_consumer_enabled = parse_bool_env("RUN_WORKER_EXECUTION_ENABLED", default=False)
         async_executor: AsyncRunExecutor | None = None
 
         if run_consumer_enabled:
-            # Composition boundary: import facade only, never Runtime internals or Control API
-            from agent_runtime.execution_api import (
-                create_receipt_worker_executor,
-                validate_execution_configuration,
-            )
-
             validate_execution_configuration()
             async_executor = create_receipt_worker_executor(
                 os.environ.get("WORKER_TENANT_ID", ""), os.environ.get("WORKER_WORKSPACE_ID", "")
@@ -159,6 +161,10 @@ class JobWorker:
             database_url=os.environ.get("DATABASE_URL", ""),
             tenant_id=os.environ.get("WORKER_TENANT_ID", ""),
             workspace_id=os.environ.get("WORKER_WORKSPACE_ID", ""),
+            lease_duration_seconds=configuration.lease_duration_seconds,
+            heartbeat_interval_seconds=configuration.heartbeat_interval_seconds,
+            max_attempts=configuration.max_attempts,
+            workspace_concurrency_cap=configuration.workspace_concurrency_cap,
             async_run_executor=async_executor,
             require_execution_authority=True,
         )
