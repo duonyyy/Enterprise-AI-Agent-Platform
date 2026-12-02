@@ -1,8 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import vm from "node:vm";
 import {
   AgentRequestScope,
   AgentValidationScope,
@@ -16,41 +13,7 @@ import {
   setPendingPublishStorage,
 } from "../src/lib/agent-draft-state.ts";
 
-const require = createRequire(new URL("../package.json", import.meta.url));
-const ts = require("typescript");
-
-function readAgentComponent(fileName: string): string {
-  return readFileSync(
-    new URL(`../src/app/(console)/w/[workspaceId]/agents/${fileName}`, import.meta.url),
-    "utf8"
-  );
-}
-
-function loadHandlers(context: Record<string, unknown>, names: string[], fileName: string) {
-  const source = readAgentComponent(fileName);
-  const parsed = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const declarations = new Map<string, string>();
-  function visit(node: any) {
-    if (ts.isVariableStatement(node)) {
-      for (const declaration of node.declarationList.declarations) {
-        const name = declaration.name.getText(parsed);
-        if (names.includes(name)) {
-          declarations.set(name, node.getText(parsed));
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(parsed);
-  assert.equal(declarations.size, names.length, `Expected handlers ${names.join(", ")} in ${fileName}`);
-  const script = [...declarations.values()].join("\n") + `\nglobalThis.handlers = {${names.join(",")}};`;
-  vm.createContext(context);
-  vm.runInContext(
-    ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
-    context
-  );
-  return (context as any).handlers;
-}
+import { getLayoutDependencies, loadHandlers, readAgentComponent, readAgentWorkflow } from "./helpers/agent-handlers.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -393,8 +356,8 @@ test("RF04-08: actor switch in same workspace aborts actor A fetch and completes
 
 test("RF04-08: page binds reset, fetchAgents, initial load, and modal keys to (workspaceId, actorId) and keeps publish recovery actor-partitioned", () => {
   const pageSrc = readAgentComponent("page.tsx");
-  assert.ok(pageSrc.includes("[workspaceId, actorId, dismissToast]"));
-  assert.ok(pageSrc.includes("[workspaceId, actorId, router]"));
+  assert.deepEqual(getLayoutDependencies(pageSrc), ["workspaceId", "actorId", "dismissToast", "resetListState", "resetPublicationState", "resetPromotionState", "historyScope", "listScope", "promoteDialogScope", "promoteScope", "publishScope"]);
+  assert.ok(readAgentWorkflow("use-agent-list.ts").includes("[workspaceId, actorId, router, requestScope]"));
   assert.ok(pageSrc.includes("[fetchAgents, workspaceId, actorId]"));
   assert.ok(pageSrc.includes('key={`create-${workspaceId}:${actorId}`}'));
   assert.ok(pageSrc.includes('key={`workshop-${workspaceId}:${actorId}`}'));

@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-
 from control_api.modules.models.dto.requests import (
     CreateModelConfigDTO,
-    UpdateModelConfigDTO,
 )
 from control_api.modules.models.models.errors import (
-    ModelConfigConflictError,
-    ModelConfigNotFoundError,
     ModelConfigValidationError,
 )
 from control_api.modules.models.models.models import ModelConfig
@@ -112,13 +108,16 @@ class TestModelServiceValidation:
         assert "Secret reference" in str(exc_info.value)
         assert not mock_repository.create_model_config.called
 
+    @pytest.mark.parametrize(
+        "model_settings", [{"temperature": 0.5, "top_p": 0.9}, {"max_output_tokens": 128}]
+    )
     def test_create_succeeds_and_writes_transactional_audit(
-        self, mock_repository: MagicMock, mock_session: AsyncMock
+        self, mock_repository: MagicMock, mock_session: AsyncMock, model_settings: dict[str, Any]
     ) -> None:
         tenant_id = uuid4()
         workspace_id = uuid4()
         model_id = uuid4()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         mock_repository.create_model_config.return_value = ModelConfig(
             id=model_id,
@@ -128,7 +127,7 @@ class TestModelServiceValidation:
             provider="anthropic",
             provider_model_id="claude-3-5-sonnet",
             secret_ref="anthropic_api_key",
-            settings={"temperature": 0.5, "top_p": 0.9},
+            settings=model_settings,
             status="active",
             created_at=now,
         )
@@ -143,7 +142,7 @@ class TestModelServiceValidation:
             provider="anthropic",
             provider_model_id="claude-3-5-sonnet",
             secret_ref="anthropic_api_key",
-            settings={"temperature": 0.5, "top_p": 0.9},
+            settings=model_settings,
         )
         result = asyncio.run(
             service.create_model_config(
@@ -159,6 +158,12 @@ class TestModelServiceValidation:
         assert result.id == model_id
         assert result.name == "Production Claude"
         assert result.status == "active"
+        assert result.settings == model_settings
+        assert mock_repository.create_model_config.call_args.kwargs["settings"] == model_settings
+        wire = result.model_dump(by_alias=True)
+        assert wire["tenantId"] == tenant_id
+        assert wire["workspaceId"] == workspace_id
+        assert wire["providerModelId"] == "claude-3-5-sonnet"
         assert mock_session.execute.called
 
     def test_disable_model_config_writes_audit(
@@ -167,7 +172,7 @@ class TestModelServiceValidation:
         tenant_id = uuid4()
         workspace_id = uuid4()
         model_id = uuid4()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         mock_repository.disable_model_config.return_value = ModelConfig(
             id=model_id,

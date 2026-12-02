@@ -138,5 +138,7 @@ async def model_gateway_resources(
             if embedding is not None:
                 await embedding.aclose()
         finally:
-            await client.aclose()
-            secrets.close()
+            try:
+                await client.aclose()
+            finally:
+                secrets.close()

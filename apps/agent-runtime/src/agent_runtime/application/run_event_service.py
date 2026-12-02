@@ -226,24 +226,6 @@ class RunEventService:
 
                 self._check_batch(rows, head=head, cursor=cursor_seq, limit=limit)
 
-                # Contiguity and gap verification
-                if rows:
-                    expected_seq = cursor_seq + 1
-                    for row in rows:
-                        seq = int(row["sequence"])
-                        if seq != expected_seq:
-                            raise RunEventHistoryInconsistentError(
-                                f"Sequence gap detected: expected {expected_seq}, found {seq}",
-                                code="event_history_inconsistent",
-                            )
-                        expected_seq += 1
-                elif cursor_seq < head:
-                    # Head sequence indicates events exist beyond cursor, but rows are missing!
-                    raise RunEventHistoryInconsistentError(
-                        f"Event history tail missing between cursor {cursor_seq} and head {head}",
-                        code="event_history_inconsistent",
-                    )
-
                 events: list[RunEventDTO] = [
                     map_row_to_run_event_dto(
                         row,
@@ -367,21 +349,6 @@ class RunEventService:
                         head_sequence=head,
                     )
                     self._check_batch(rows, head=head, cursor=cursor_seq, limit=50)
-                    if rows:
-                        expected_seq = cursor_seq + 1
-                        for row in rows:
-                            seq = int(row["sequence"])
-                            if seq != expected_seq:
-                                raise RunEventHistoryInconsistentError(
-                                    f"Sequence gap detected: expected {expected_seq}, found {seq}",
-                                    code="event_history_inconsistent",
-                                )
-                            expected_seq += 1
-                    else:
-                        raise RunEventHistoryInconsistentError(
-                            f"Event history tail missing between cursor {cursor_seq} and head {head}",
-                            code="event_history_inconsistent",
-                        )
                     initial_batch = [
                         map_row_to_run_event_dto(
                             row,
@@ -451,17 +418,6 @@ class RunEventService:
 
                 self._check_snapshot(snapshot)
                 self._check_batch(rows, head=snapshot["head"], cursor=cursor_seq, limit=limit)
-
-                if rows:
-                    expected_seq = cursor_seq + 1
-                    for row in rows:
-                        seq = int(row["sequence"])
-                        if seq != expected_seq:
-                            raise RunEventHistoryInconsistentError(
-                                f"Sequence gap detected: expected {expected_seq}, found {seq}",
-                                code="event_history_inconsistent",
-                            )
-                        expected_seq += 1
 
                 events = [
                     map_row_to_run_event_dto(

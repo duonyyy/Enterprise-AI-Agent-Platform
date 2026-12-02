@@ -369,6 +369,59 @@ def test_it01_kb_binding_column_consistency_and_promotion_success(repo_test_env)
                     assert pub_row is not None
                     assert pub_row[0] == 1
                     assert pub_row[1] == version_id
+
+                # RF08: the shared emission path preserves first/change/no-op/rollback payloads.
+                second_publish = await client.post(
+                    f"/v1/workspaces/{ws_1a}/agents/{agent_id}/publish",
+                    headers={"Authorization": f"Bearer {dev_token}", "Idempotency-Key": "pub-it01-v2"},
+                    json={"expected_revision": 1},
+                )
+                assert second_publish.status_code == 200, second_publish.text
+                second_version_id = UUID(second_publish.json()["agent_version_id"])
+                for target, revision, expected_noop in (
+                    (second_version_id, 1, False),
+                    (second_version_id, 2, True),
+                    (version_id, 2, False),
+                ):
+                    response = await client.post(
+                        f"/v1/workspaces/{ws_1a}/agents/{agent_id}/promotions",
+                        headers={"Authorization": f"Bearer {owner_token}"},
+                        json={"agent_version_id": str(target), "environment": "development", "expected_publication_revision": revision},
+                    )
+                    assert response.status_code == 200, response.text
+                    assert response.json()["is_noop"] is expected_noop
+
+                with psycopg.connect(owner_url) as conn:
+                    publication_id, final_revision, final_target = conn.execute(
+                        "SELECT id, revision, agent_version_id FROM catalog.agent_publications WHERE agent_id = %s AND environment = 'development'",
+                        (agent_id,),
+                    ).fetchone()
+                    assert (final_revision, final_target) == (3, version_id)
+                    events = conn.execute(
+                        "SELECT payload FROM integration.outbox_events WHERE aggregate_id = %s AND event_type = 'agent.promoted' ORDER BY (payload->'data'->>'revision')::int",
+                        (agent_id,),
+                    ).fetchall()
+                    audits = conn.execute(
+                        "SELECT details_redacted FROM governance.audit_events WHERE action = 'agent.promote' AND resource_id = %s ORDER BY (details_redacted->>'new_revision')::int",
+                        (str(publication_id),),
+                    ).fetchall()
+                assert len(events) == len(audits) == 3, "Authorized no-op must emit neither audit nor outbox"
+                for index, (target, version, previous) in enumerate(
+                    ((version_id, 1, None), (second_version_id, 2, (version_id, 1)), (version_id, 1, (second_version_id, 2))), start=1,
+                ):
+                    envelope = events[index - 1][0]
+                    data = envelope["data"]
+                    UUID(data["id"])
+                    assert envelope == {"id": data["id"], "topic": "catalog.agent.events", "partition_key": envelope["partition_key"], "headers": {}, "data": data}
+                    assert envelope["partition_key"].endswith(f":{ws_1a}")
+                    expected_event = {"id": data["id"], "type": "agent.promoted", "aggregate_id": str(agent_id), "publication_id": str(publication_id), "environment": "development", "version": version, "agent_version_id": str(target), "revision": index, "is_first": index == 1, "is_rollback": index == 3}
+                    expected_audit = {"agent_id": str(agent_id), "environment": "development", "target_version_id": str(target), "version": version, "previous_revision": index - 1, "new_revision": index, "is_first": index == 1, "is_rollback": index == 3}
+                    if previous is not None:
+                        previous_id, previous_version = previous
+                        expected_event.update(previous_version=previous_version, previous_revision=index - 1)
+                        expected_audit.update(previous_version_id=str(previous_id), previous_version=previous_version)
+                    assert data == expected_event
+                    assert audits[index - 1][0] == expected_audit
         finally:
             app.dependency_overrides.clear()
             await engine.dispose()
