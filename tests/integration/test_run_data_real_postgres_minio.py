@@ -131,17 +131,9 @@ def owned_minio_cluster() -> Generator[dict[str, Any], None, None]:
     try:
         _start()
         cid = resource["container_id"]
-        docker(
-            "exec",
-            cid,
-            "mc",
-            "alias",
-            "set",
-            "fixture",
-            "http://127.0.0.1:9000",
-            "fixture_root",
-            root_secret,
-        )
+        from test_minio_fixture import configure_minio_alias
+
+        configure_minio_alias(cid, root_secret)
         docker("exec", cid, "mc", "admin", "user", "add", "fixture", "fixture_app", app_secret)
         docker(
             "exec",

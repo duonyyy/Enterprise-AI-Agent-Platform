@@ -50,6 +50,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_minio_fixture import configure_minio_alias
 from test_postgres_fixture import LABEL, docker, verify_owned
 from verify_local_stack import s3_sigv4_headers
 
@@ -432,17 +433,7 @@ def owned_minio_cluster() -> Generator[dict[str, Any], None, None]:
             raise AssertionError("Owned MinIO fixture did not become ready")
 
         cid = resource["container_id"]
-        docker(
-            "exec",
-            cid,
-            "mc",
-            "alias",
-            "set",
-            "fixture",
-            "http://127.0.0.1:9000",
-            "fixture_root",
-            root_secret,
-        )
+        configure_minio_alias(cid, root_secret)
         docker("exec", cid, "mc", "admin", "user", "add", "fixture", "fixture_app", app_secret)
         docker(
             "exec",
