@@ -1143,7 +1143,7 @@ def test_g6_d06_pg_dump_restore_and_app_role_rls(
                     "SELECT version FROM public.schema_migrations ORDER BY version"
                 ).fetchall()
             ]
-            assert len(migrations) == 13
+            assert len(migrations) == 14
             assert migrations[-1] == "0013"
 
             # 3. Assert runs and jobs state restored faithfully

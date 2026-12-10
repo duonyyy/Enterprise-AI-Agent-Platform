@@ -373,6 +373,8 @@ async def get_current_authenticated_user(
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> AuthenticatedUserContext:
     """Extract authenticated user from either Session Cookie or Bearer token (no workspace required)."""
+    if authorization is not None and not authorization.startswith("Bearer "):
+        raise _unauthorized("Invalid authorization header")
     # 1. Check Bearer Authorization header
     if authorization and authorization.startswith("Bearer "):
         token = authorization.removeprefix("Bearer ").strip()

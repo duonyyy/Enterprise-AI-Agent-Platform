@@ -1,0 +1,294 @@
+"""08-B control routes; processing, publication and retrieval are separate capabilities."""
+
+import asyncio
+import json
+from collections.abc import Callable, Coroutine
+from typing import Annotated, cast
+from uuid import UUID, uuid4
+
+from control_api.core.auth import (
+    SessionWorkspaceContext,
+    get_current_authenticated_user,
+    verify_csrf_or_origin,
+)
+from control_api.core.settings import settings
+from control_api.modules.knowledge.api.cursors import binding, decode, encode
+from control_api.modules.knowledge.api.dependencies import context, get_objects, get_repository
+from control_api.modules.knowledge.api.multipart import parse_upload
+from control_api.modules.knowledge.dto.validation import idempotency_key, revision, validate
+from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError, Payload
+from control_api.modules.knowledge.repositories.repository import KnowledgeRepository
+from control_api.modules.knowledge.repositories.storage import KnowledgeObjects
+from control_api.modules.knowledge.services.intake import IntakeService
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import JsonValue
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.requests import ClientDisconnect
+
+
+class KnowledgeRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[object, object, Response]]:
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            request_id = str(uuid4())
+            try:
+                if not settings.knowledge_intake_enabled:
+                    raise KnowledgeError("backend_unavailable", 503)
+                if request.method not in ("GET", "HEAD", "OPTIONS"):
+                    verify_csrf_or_origin(request)
+                result = await original(request)
+                result.headers["Cache-Control"] = "no-store"
+                result.headers["X-Request-ID"] = request_id
+                return result
+            except KnowledgeError as exc:
+                code, status = exc.code, exc.status
+            except HTTPException as exc:
+                status = exc.status_code
+                code = {
+                    401: "unauthenticated",
+                    403: "forbidden",
+                    404: "not_found",
+                    422: "invalid_request",
+                    503: "backend_unavailable",
+                }.get(status, "invalid_request")
+            except (RequestValidationError, ValueError, TypeError, UnicodeError):
+                code, status = "invalid_request", 422
+            except IntegrityError as exc:
+                sqlstate = getattr(exc.orig, "sqlstate", None)
+                code, status = (
+                    ("idempotency_hash_conflict", 409)
+                    if sqlstate == "23505"
+                    else ("invalid_request", 422)
+                )
+            except (SQLAlchemyError, TimeoutError, ClientDisconnect):
+                code, status = "backend_unavailable", 503
+            denied_actor = getattr(request.state, "knowledge_actor", None)
+            if status in (403, 404) and isinstance(denied_actor, Actor):
+                try:
+                    denial_repository = request.state.knowledge_repository
+                    await denial_repository.record_denied(denied_actor, code)
+                except SQLAlchemyError:
+                    code, status = "backend_unavailable", 503
+            headers = {"Cache-Control": "no-store", "X-Request-ID": request_id}
+            if status in (409, 429, 503):
+                headers["Retry-After"] = "2"
+            if status == 401:
+                headers["WWW-Authenticate"] = "Bearer"
+            return JSONResponse(
+                status_code=status,
+                headers=headers,
+                content={
+                    "detail": {"code": code, "message": code.replace("_", " ")},
+                    "request_id": request_id,
+                },
+            )
+
+        return handler
+
+
+router = APIRouter(
+    prefix="/v1/workspaces/{workspace_id}/knowledge", tags=["knowledge"], route_class=KnowledgeRoute
+)
+Repo = Annotated[KnowledgeRepository, Depends(get_repository)]
+Context = Annotated[SessionWorkspaceContext, Depends(context)]
+Objects = Annotated[KnowledgeObjects, Depends(get_objects)]
+_uploads = asyncio.Semaphore(settings.knowledge_upload_concurrency)
+
+
+def actor(ctx: SessionWorkspaceContext) -> Actor:
+    p = ctx.principal
+    return Actor(UUID(p.tenant_id), UUID(p.workspace_id), UUID(p.user_id))
+
+
+async def bounded_body(request: Request, maximum: int) -> bytes:
+    length = request.headers.get("content-length")
+    if length is not None and (not length.isdigit() or int(length) > maximum):
+        raise KnowledgeError("parser_limit", 413)
+    result = bytearray()
+    async for chunk in request.stream():
+        if len(result) + len(chunk) > maximum:
+            raise KnowledgeError("parser_limit", 413)
+        result.extend(chunk)
+    return bytes(result)
+
+
+async def json_body(request: Request, schema_name: str) -> Payload:
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        raise KnowledgeError("invalid_request", 415)
+    data = json.loads(await bounded_body(request, 16384))
+    validate(schema_name, data)
+    return cast(Payload, data)
+
+
+def page_args(request: Request, a: Actor, resource: str) -> tuple[int, tuple[str, str] | None, str]:
+    limit = int(request.query_params.get("limit", "20"))
+    if not 1 <= limit <= 100:
+        raise KnowledgeError("invalid_request", 400)
+    scope = binding(a, resource)
+    pos = decode(
+        settings.jwt_secret_key.get_secret_value(), scope, request.query_params.get("cursor")
+    )
+    return limit, pos, scope
+
+
+def page(items: list[Payload], limit: int, scope: str, *, grants: bool = False) -> Payload:
+    cursor = None
+    if len(items) > limit:
+        last = items[limit - 1]
+        cursor = encode(
+            settings.jwt_secret_key.get_secret_value(),
+            scope,
+            ("" if grants else str(last["created_at"]), str(last["id"])),
+        )
+    return {"items": cast(list[JsonValue], items[:limit]), "next_cursor": cursor}
+
+
+def etag(response: Response, value: int | JsonValue) -> None:
+    response.headers["ETag"] = f'"r{value}"'
+
+
+@router.post("/bases", status_code=201, operation_id="create_base")
+async def create_base(request: Request, response: Response, ctx: Context, repo: Repo) -> Payload:
+    result = await repo.create_base(actor(ctx), await json_body(request, "BaseCreate"))
+    etag(response, result["revision"])
+    return result
+
+
+@router.get("/bases", operation_id="list_bases")
+async def list_bases(request: Request, ctx: Context, repo: Repo) -> Payload:
+    a = actor(ctx)
+    limit, pos, scope = page_args(request, a, "bases")
+    return page(await repo.list_bases(a, limit, pos), limit, scope)
+
+
+@router.get("/bases/{base_id}", operation_id="get_base")
+async def get_base(base_id: UUID, response: Response, ctx: Context, repo: Repo) -> Payload:
+    result = await repo.get_base(actor(ctx), base_id)
+    etag(response, result["revision"])
+    return result
+
+
+@router.patch("/bases/{base_id}", operation_id="update_base")
+async def update_base(
+    base_id: UUID, request: Request, response: Response, ctx: Context, repo: Repo
+) -> Payload:
+    expected = revision(request.headers.get("if-match"))
+    result = await repo.update_base(
+        actor(ctx), base_id, await json_body(request, "BaseUpdate"), expected
+    )
+    etag(response, result["revision"])
+    return result
+
+
+@router.get("/bases/{base_id}/grants", operation_id="list_grants")
+async def list_grants(
+    base_id: UUID, request: Request, response: Response, ctx: Context, repo: Repo
+) -> Payload:
+    a = actor(ctx)
+    limit, pos, scope = page_args(request, a, f"grants:{base_id}")
+    rows, rev = await repo.grants(a, base_id, limit, pos[1] if pos else None)
+    etag(response, rev)
+    return page(rows, limit, scope, grants=True)
+
+
+@router.put("/bases/{base_id}/grants", operation_id="put_grant")
+async def put_grant(
+    base_id: UUID, request: Request, response: Response, ctx: Context, repo: Repo
+) -> Payload:
+    expected = revision(request.headers.get("if-match"))
+    result, created, rev = await repo.put_grant(
+        actor(ctx), base_id, await json_body(request, "GrantRequest"), expected
+    )
+    response.status_code = 201 if created else 200
+    etag(response, rev)
+    return result
+
+
+@router.delete("/bases/{base_id}/grants/{grant_id}", status_code=204, operation_id="revoke_grant")
+async def revoke_grant(
+    base_id: UUID, grant_id: UUID, request: Request, ctx: Context, repo: Repo
+) -> Response:
+    rev = await repo.revoke_grant(
+        actor(ctx), base_id, grant_id, revision(request.headers.get("if-match"))
+    )
+    return Response(status_code=204, headers={"ETag": f'"r{rev}"'})
+
+
+@router.get("/bases/{base_id}/documents", operation_id="list_document_controls")
+async def list_documents(base_id: UUID, request: Request, ctx: Context, repo: Repo) -> Payload:
+    a = actor(ctx)
+    deleted = request.query_params.get("include_deleted", "false")
+    if deleted not in ("true", "false"):
+        raise KnowledgeError("invalid_request", 400)
+    limit, pos, scope = page_args(request, a, f"documents:{base_id}:{deleted}")
+    return page(await repo.documents(a, base_id, limit, pos, deleted == "true"), limit, scope)
+
+
+@router.get("/documents/{document_id}", operation_id="get_document_control")
+async def get_document(document_id: UUID, response: Response, ctx: Context, repo: Repo) -> Payload:
+    result = await repo.document(actor(ctx), document_id)
+    etag(response, result["revision"])
+    return result
+
+
+async def upload(
+    request: Request,
+    ctx: SessionWorkspaceContext,
+    repo: KnowledgeRepository,
+    objects: KnowledgeObjects,
+    base_id: UUID | None,
+    document_id: UUID | None,
+) -> Payload:
+    a = actor(ctx)
+    key = idempotency_key(request.headers.get("idempotency-key"))
+    resolved = await repo.authorize_upload(a, base_id, document_id)
+    if _uploads.locked():
+        raise KnowledgeError("quota_exceeded", 429)
+    async with _uploads, asyncio.timeout(settings.knowledge_upload_timeout_seconds):
+        body = await bounded_body(request, 26214400 + 20480)
+        metadata, data = parse_upload(request.headers.get("content-type", ""), body)
+
+        async def recheck() -> None:
+            await get_current_authenticated_user(request, request.headers.get("authorization"))
+
+        result = await IntakeService(repo, objects).upload(
+            a, resolved, document_id, key, metadata, data, recheck
+        )
+        if result["receipt_phase"] in ("failed", "expired"):
+            raise KnowledgeError(str(result["error_code"]), 409)
+        return result
+
+
+@router.post("/bases/{base_id}/documents", status_code=202, operation_id="upload_document")
+async def upload_document(
+    base_id: UUID, request: Request, ctx: Context, repo: Repo, objects: Objects
+) -> Payload:
+    return await upload(request, ctx, repo, objects, base_id, None)
+
+
+@router.post("/documents/{document_id}/versions", status_code=202, operation_id="upload_version")
+async def upload_version(
+    document_id: UUID, request: Request, ctx: Context, repo: Repo, objects: Objects
+) -> Payload:
+    return await upload(request, ctx, repo, objects, None, document_id)
+
+
+@router.get("/bases/{base_id}/upload-receipt", operation_id="lookup_upload_receipt")
+async def lookup_receipt(base_id: UUID, request: Request, ctx: Context, repo: Repo) -> Payload:
+    return await repo.receipt(
+        actor(ctx), base_id=base_id, key=idempotency_key(request.headers.get("idempotency-key"))
+    )
+
+
+@router.get("/document-versions/{version_id}/receipt", operation_id="get_receipt")
+async def get_receipt(version_id: UUID, ctx: Context, repo: Repo) -> Payload:
+    return await repo.receipt(actor(ctx), version_id=version_id)
+
+
+@router.get("/ingestion-jobs/{job_id}", operation_id="get_job")
+async def get_job(job_id: UUID, ctx: Context, repo: Repo) -> Payload:
+    return await repo.job(actor(ctx), job_id)

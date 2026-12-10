@@ -20,6 +20,15 @@ class Settings(BaseSettings):
     database_pool_size: int = Field(default=10, ge=1, le=100)
     database_max_overflow: int = Field(default=10, ge=0, le=100)
     database_pool_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    knowledge_intake_enabled: bool = False
+    knowledge_upload_timeout_seconds: float = Field(default=120, gt=0, le=120)
+    knowledge_upload_concurrency: int = Field(default=4, ge=1, le=16)
+    s3_endpoint: str = ""
+    s3_access_key: SecretStr = Field(default=SecretStr(""))
+    s3_secret_key: SecretStr = Field(default=SecretStr(""))
+    s3_bucket: str = "agent-platform-docs"
+    s3_region: str = "us-east-1"
+    s3_timeout_seconds: float = Field(default=5, gt=0, le=30)
 
     # Redis & Shared Auth Store Settings (AU-02 / Finding R01 / Finding C04)
     redis_url: str = "redis://127.0.0.1:6379/0"

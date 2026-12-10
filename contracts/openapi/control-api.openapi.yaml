@@ -1516,6 +1516,1950 @@ paths:
         '403': {description: Workspace access denied or insufficient permissions}
         '404': {description: Model configuration not found}
         '503': {$ref: '#/components/responses/AgentUnavailable'}
+  /v1/workspaces/{workspace_id}/knowledge/bases:
+    post:
+      operationId: create_base
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Base
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/BaseCreate
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+    get:
+      operationId: list_bases
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: cursor
+        in: query
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 2048
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/BaseList
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/bases/{base_id}:
+    get:
+      operationId: get_base
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Base
+          headers:
+            ETag:
+              schema:
+                type: string
+                pattern: ^"r[1-9][0-9]*"$
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+    patch:
+      operationId: update_base
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"r[1-9][0-9]*"$
+        description: Base revision for base/grant changes; document revision for publication/lifecycle.
+          Missing428, stale412.
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Base
+          headers:
+            ETag:
+              schema:
+                type: string
+                pattern: ^"r[1-9][0-9]*"$
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/BaseUpdate
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/bases/{base_id}/grants:
+    get:
+      operationId: list_grants
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: cursor
+        in: query
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 2048
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/GrantList
+          headers:
+            ETag:
+              schema:
+                type: string
+                pattern: ^"r[1-9][0-9]*"$
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+    put:
+      operationId: put_grant
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"r[1-9][0-9]*"$
+        description: Base revision for base/grant changes; document revision for publication/lifecycle.
+          Missing428, stale412.
+      responses:
+        '201':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Grant
+          headers:
+            ETag:
+              schema:
+                type: string
+                pattern: ^"r[1-9][0-9]*"$
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Grant
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/GrantRequest
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/bases/{base_id}/documents:
+    get:
+      operationId: list_document_controls
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: cursor
+        in: query
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 2048
+      - name: include_deleted
+        in: query
+        schema:
+          type: boolean
+          default: false
+        description: True requires current manage; read-only cannot enumerate tombstones.
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/DocumentControlList
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+    post:
+      operationId: upload_document
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,128}$
+      responses:
+        '202':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/UploadReceipt
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: true
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                metadata:
+                  $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/UploadMetadata
+                file:
+                  type: string
+                  format: binary
+              required:
+              - metadata
+              - file
+              additionalProperties: false
+            encoding:
+              metadata:
+                contentType: application/json
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/documents/{document_id}:
+    get:
+      operationId: get_document_control
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: document_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/DocumentControl
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+            ETag:
+              schema:
+                type: string
+                pattern: ^"r[1-9][0-9]*"$
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/bases/{base_id}/upload-receipt:
+    get:
+      operationId: lookup_upload_receipt
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,128}$
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/UploadReceipt
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/bases/{base_id}/grants/{grant_id}:
+    delete:
+      operationId: revoke_grant
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: base_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: grant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"r[1-9][0-9]*"$
+        description: Base revision for base/grant changes; document revision for publication/lifecycle.
+          Missing428, stale412.
+      responses:
+        '204':
+          description: Knowledge intake response
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: true
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/documents/{document_id}/versions:
+    post:
+      operationId: upload_version
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: document_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,128}$
+      responses:
+        '202':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/UploadReceipt
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: true
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                metadata:
+                  $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/UploadMetadata
+                file:
+                  type: string
+                  format: binary
+              required:
+              - metadata
+              - file
+              additionalProperties: false
+            encoding:
+              metadata:
+                contentType: application/json
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/document-versions/{version_id}/receipt:
+    get:
+      operationId: get_receipt
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/UploadReceipt
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+  /v1/workspaces/{workspace_id}/knowledge/ingestion-jobs/{job_id}:
+    get:
+      operationId: get_job
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Knowledge intake response
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/JobView
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store
+        '400':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '412':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '413':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '415':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '429':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+        '503':
+          description: See CONTRACTS_AND_DECISIONS.md for exact error semantics
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+              description: Only retryable/in-progress failures; never permission to
+                replay unknown writes.
+      x-review-gate: 08-B intake; KN-08A-ENTRY rev1.1 accepted 2026-12-04
+      description: Current server principal + resource policy mandatory.
+      x-active-application-session-required: true
+      x-cookie-origin-check-required: false
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+
 components:
   securitySchemes:
     SessionCookie:
