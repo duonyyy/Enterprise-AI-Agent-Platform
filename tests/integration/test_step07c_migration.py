@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import psycopg
 import pytest
-from run_migrations import run_migrations
+from run_migrations import discover_migration_files, run_migrations
 
 
 @pytest.mark.integration
@@ -12,7 +14,13 @@ def test_receipt_migration_upgrades_owned_database(isolated_database):
     """A real upgrade applies 0013 without adding a domain table or bypassing RLS."""
     url = isolated_database["owner_url"]
     applied = run_migrations(url)
-    assert applied[-1] == "0013"
+    assert "0013" in applied
+    assert applied == [
+        migration.version
+        for migration in discover_migration_files(
+            Path(__file__).resolve().parents[2] / "database/migrations"
+        )
+    ]
     with psycopg.connect(url) as conn:
         rows = conn.execute(
             """
@@ -54,7 +62,6 @@ def test_0013_upgrade_preserves_legacy_active_and_terminal_runs(
     isolated_database, tmp_path, monkeypatch
 ):
     import shutil
-    from pathlib import Path
 
     from tests.integration import test_model_gateway_pipeline as fixture
     from tests.integration.test_step07c_gateway_recovery import NoRedis
@@ -82,7 +89,14 @@ def test_0013_upgrade_preserves_legacy_active_and_terminal_runs(
         before = conn.execute(
             "SELECT id,status,started_at,finished_at,execution_deadline_at FROM runtime.runs ORDER BY id"
         ).fetchall()
-    assert run_migrations(url) == ["0013"]
+    expected = [
+        migration.version
+        for migration in discover_migration_files(
+            Path(__file__).resolve().parents[2] / "database/migrations"
+        )
+        if migration.seq >= 13
+    ]
+    assert run_migrations(url) == expected
     with psycopg.connect(url) as conn:
         assert (
             conn.execute(
