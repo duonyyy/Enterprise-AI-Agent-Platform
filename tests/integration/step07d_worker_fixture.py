@@ -9,6 +9,8 @@ import argparse
 import asyncio
 import json
 import os
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID
@@ -83,6 +85,7 @@ async def main():
                 await asyncio.sleep(0.025)
 
     in_finalization = False
+    heartbeat_waiting = threading.Event()
     activation_task = None
     execution_task = None
     fault_statements = {
@@ -117,6 +120,16 @@ async def main():
                 outer = packet.get("interrupt_outer_confirmation")
                 print("CONFIRMATION_CANCEL:" + ("outer" if outer else "sent"), flush=True)
                 (execution_task if outer else activation_task).cancel()
+            if (
+                in_finalization
+                and packet.get("heartbeat_after_terminal_commit")
+                and "INSERT INTO integration.outbox_events" in sql
+            ):
+                # Force overlap with an open terminal transaction without
+                # letting an unrelated renewal lock timeout cancel it first.
+                assert await asyncio.to_thread(heartbeat_waiting.wait, 5), (
+                    "Owned heartbeat did not reach its commit barrier"
+                )
             try:
                 result = await super().execute(statement, *positional, **kwargs)
             except Exception as exc:
@@ -237,6 +250,14 @@ async def main():
 
         class ObservedWorker(JobWorker):
             def extend_lease(self, job):
+                if packet.get("heartbeat_after_terminal_commit"):
+                    print("HEARTBEAT:waiting_for_terminal_commit", flush=True)
+                    heartbeat_waiting.set()
+                    deadline = time.monotonic() + 60
+                    while not (args.packet.parent / "heartbeat.release").exists():
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("Owned heartbeat commit barrier was not released")
+                        threading.Event().wait(0.01)
                 active = super().extend_lease(job)
                 if not active:
                     print("HEARTBEAT:stopped", flush=True)

@@ -676,7 +676,7 @@ def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
     try:
         packet, data = seed_worker(migrated_database, worker_services, tmp_path, provider)
         if interruption == "heartbeat":
-            data["heartbeat_interval"] = 0.5
+            data.update(heartbeat_interval=0.5, heartbeat_after_terminal_commit=True)
             packet.write_text(json.dumps(data))
         elif interruption in {"supervisor", "drain"}:
             # Isolate the supervisor notification from the independent heartbeat.
@@ -698,12 +698,19 @@ def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
         }
         worker = child(packet, proxied, stop="terminal_tx")
         worker.wait("BARRIER:terminal_tx")
+        if interruption == "heartbeat":
+            assert "HEARTBEAT:waiting_for_terminal_commit" in worker.diagnostics
+            assert "HEARTBEAT:stopped" not in worker.diagnostics
         relay.armed.set()
         (tmp_path / "terminal_tx.release").touch()
         if hold_ack:
             assert relay.commit_observed.wait(5), (
                 "Terminal COMMIT must be durable before supervision"
             )
+            if interruption == "heartbeat":
+                # Only now renew against real committed terminal state; keep
+                # the COMMIT ACK held until the real heartbeat rejects it.
+                (tmp_path / "heartbeat.release").touch()
             marker = "HEARTBEAT:" if interruption == "heartbeat" else "SUPERVISOR:"
             while worker.wait(marker) != "stopped":
                 pass
@@ -728,6 +735,7 @@ def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
             ]:
                 assert conn.execute(sql, (data["run"],)).fetchone() == (1,)
     finally:
+        (tmp_path / "heartbeat.release").touch()
         if worker:
             worker.close()
         if relay:
