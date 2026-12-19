@@ -143,7 +143,28 @@ jobs:
           enable-cache: true
 
       - name: Install locked development dependencies
-        run: uv sync --all-packages --locked --group dev
+        run: uv sync --all-packages --locked --group dev --extra text-processing
+
+      - name: Verify Knowledge processing dependencies
+        run: |
+          uv run --all-packages --extra text-processing python - <<'PY'
+          from importlib.metadata import version
+          from transformers import AutoTokenizer
+          import markdown_it
+          import regex
+          import tokenizers
+
+          expected = {
+              "markdown-it-py": "4.2.0",
+              "regex": "2026.9.29",
+              "tokenizers": "0.22.2",
+              "transformers": "5.10.2",
+          }
+          for package, pinned in expected.items():
+              observed = version(package)
+              assert observed == pinned, (package, observed, pinned)
+          print("Pinned Knowledge processing dependencies verified")
+          PY
 
       - name: Prepare isolated storage test images
         run: |
@@ -155,7 +176,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core
-          uv run python scripts/prepare_knowledge_ci.py --context default
+          uv run --all-packages --extra text-processing python scripts/prepare_knowledge_ci.py --context default
 
       - name: Run Contract & Core Tests
         env:
@@ -170,7 +191,7 @@ jobs:
           TEST_REDIS_URL: redis://localhost:6379/15
           TEST_REDIS_E2E_URL: redis://localhost:6379/14
         run: |
-          uv run pytest tests/contract/ tests/security/ tests/unit/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-tests.xml
+          uv run --all-packages --extra text-processing pytest tests/contract/ tests/security/ tests/unit/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-tests.xml
 
       - name: Retain sanitized database test evidence
         if: always()
