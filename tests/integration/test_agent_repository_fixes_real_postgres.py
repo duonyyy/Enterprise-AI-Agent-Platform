@@ -572,10 +572,11 @@ def test_it03_promote_denied_when_principal_kind_mismatched(repo_test_env):
 
 
 @pytest.mark.integration
-def test_it04_restricted_and_workspace_kb_access_matrix(repo_test_env):
+@pytest.mark.parametrize("denied_permission", ["write", "manage"])
+def test_it04_restricted_and_workspace_kb_access_matrix(repo_test_env, denied_permission):
     """IT-04 (AG-FIX-02): KB grant permission & visibility matrix in Promote:
     - 4a: Restricted KB with no grant -> 422.
-    - 4b: Restricted KB with grant permission = 'write' -> 422 (must be 'read' or 'manage').
+    - 4b: Restricted KB with grant permission = 'write' -> 422 (requires independent read).
     - 4c: Restricted KB with user grant (principal_kind='user', principal_key=actor_user_id) -> 200.
     - 4d: KB visibility = 'workspace' -> 200 without individual grant.
     """
@@ -641,8 +642,8 @@ def test_it04_restricted_and_workspace_kb_access_matrix(repo_test_env):
                 with psycopg.connect(owner_url) as conn:
                     conn.execute(
                         "INSERT INTO knowledge.base_grants (tenant_id, workspace_id, base_id, principal_kind, principal_key, permission) "
-                        "VALUES (%s, %s, %s, 'role', 'owner', 'write')",
-                        (tenant_1, ws_1a, deps["kb_id"]),
+                        "VALUES (%s, %s, %s, 'role', 'owner', %s)",
+                        (tenant_1, ws_1a, deps["kb_id"], denied_permission),
                     )
 
                 res_4b = await client.post(

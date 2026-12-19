@@ -698,7 +698,7 @@ class AgentRepository:
             "               SELECT 1 FROM knowledge.base_grants bg "
             "               WHERE bg.tenant_id = kb.tenant_id AND bg.workspace_id = kb.workspace_id "
             "                 AND bg.base_id = kb.id "
-            "                 AND bg.permission IN ('read', 'manage') "
+            "                 AND bg.permission = 'read' "
             "                 AND ( "
             "                     (bg.principal_kind = 'user' AND bg.principal_key = :user_id_str) OR "
             "                     (bg.principal_kind = 'role' AND bg.principal_key = :caller_role) "
@@ -734,7 +734,7 @@ class AgentRepository:
                             "SELECT 1 FROM knowledge.base_grants "
                             "WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id "
                             "  AND base_id = :base_id "
-                            "  AND permission IN ('read', 'manage') "
+                            "  AND permission = 'read' "
                             "  AND ( "
                             "      (principal_kind = 'user' AND principal_key = :user_id_str) OR "
                             "      (principal_kind = 'role' AND principal_key = :caller_role) "
@@ -750,7 +750,7 @@ class AgentRepository:
                         },
                     )
                     # Several grants can independently authorize the same actor
-                    # (user + role, or read + manage). Consume and lock the full
+                    # (user and role read grants). Consume and lock the full
                     # matching set instead of imposing a uniqueness invariant.
                     has_access = bool(lock_res.scalars().all())
                 except SQLAlchemyError as exc:
@@ -1810,7 +1810,7 @@ class AgentRepository:
             "           EXISTS("
             "               SELECT 1 FROM knowledge.base_grants bg "
             "               WHERE bg.base_id = kb.id AND bg.tenant_id = kb.tenant_id AND bg.workspace_id = kb.workspace_id "
-            "                 AND bg.permission IN ('read', 'manage') "
+            "                 AND bg.permission = 'read' "
             "                 AND ( "
             "                     (bg.principal_kind = 'user' AND bg.principal_key = :actor_user_id_text) OR "
             "                     (bg.principal_kind = 'role' AND bg.principal_key = :caller_role) "
@@ -1858,7 +1858,7 @@ class AgentRepository:
                             "SELECT id FROM knowledge.base_grants "
                             "WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id "
                             "  AND base_id = :base_id "
-                            "  AND permission IN ('read', 'manage') "
+                            "  AND permission = 'read' "
                             "  AND ( "
                             "      (principal_kind = 'user' AND principal_key = :actor_user_id_text) OR "
                             "      (principal_kind = 'role' AND principal_key = :caller_role) "

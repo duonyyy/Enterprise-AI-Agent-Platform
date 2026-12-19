@@ -11,6 +11,17 @@ from urllib.parse import unquote, urlparse
 from uuid import UUID
 
 from agent_contracts.manifest import CanonicalizationError, canonicalize_json
+from platform_common.object_contracts import (
+    RunDataAccessDeniedError,
+    RunDataConflictError,
+    RunDataError,
+    RunDataIntegrityError,
+    RunDataNotFoundError,
+    RunDataRetentionError,
+    RunDataStorageUnavailableError,
+    RunDataValidationError,
+    StoredObjectReceipt,
+)
 
 
 class RunArtifactKind(StrEnum):
@@ -23,38 +34,6 @@ class RunArtifactKind(StrEnum):
 
 _VALID_KINDS: frozenset[str] = frozenset(kind.value for kind in RunArtifactKind)
 DEFAULT_CONTENT_TYPE = "application/json; charset=utf-8"
-
-
-class RunDataError(RuntimeError):
-    """Base error for durable run-data operations."""
-
-
-class RunDataValidationError(RunDataError):
-    """Raised on invalid input, oversized payload, or unsafe object reference."""
-
-
-class RunDataStorageUnavailableError(RunDataError):
-    """Raised when object storage is unconfigured, unreachable, or fails closed."""
-
-
-class RunDataNotFoundError(RunDataError):
-    """Raised when a run, conversation, or object does not exist in scope."""
-
-
-class RunDataIntegrityError(RunDataError):
-    """Raised when object bytes fail SHA-256, size, or manifest scope verification."""
-
-
-class RunDataAccessDeniedError(RunDataError):
-    """Raised when caller lacks creator/scope authority to access run content (D6-01)."""
-
-
-class RunDataRetentionError(RunDataError):
-    """Raised when run content is expired past retention or blocked by legal hold (D6-02)."""
-
-
-class RunDataConflictError(RunDataError):
-    """Raised when attempting to overwrite an immutable object with different content."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,18 +49,6 @@ class ParsedObjectRef:
     kind: RunArtifactKind
     expected_sha256: str
     expected_size_bytes: int
-
-
-@dataclass(frozen=True, slots=True)
-class StoredObjectReceipt:
-    """Receipt returned after writing and verifying an immutable object."""
-
-    ref: str
-    bucket: str
-    key: str
-    sha256: str
-    size_bytes: int
-    content_type: str
 
 
 def _canonical_uuid(value: str, field_name: str) -> str:
@@ -366,3 +333,16 @@ class ObjectStorePort(Protocol):
     async def delete_object(self, *, bucket: str, key: str) -> bool: ...
 
     async def aclose(self) -> None: ...
+
+
+__all__ = [
+    "RunDataAccessDeniedError",
+    "RunDataConflictError",
+    "RunDataError",
+    "RunDataIntegrityError",
+    "RunDataNotFoundError",
+    "RunDataRetentionError",
+    "RunDataStorageUnavailableError",
+    "RunDataValidationError",
+    "StoredObjectReceipt",
+]

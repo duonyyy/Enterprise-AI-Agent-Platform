@@ -9,6 +9,9 @@ Authority:
 from __future__ import annotations
 
 from typing import Any
+from pathlib import Path
+import shutil
+from run_migrations import run_migrations
 from uuid import uuid4
 
 import psycopg
@@ -182,9 +185,17 @@ def test_immutable_agent_versions_rejects_mutation(
 
 @pytest.mark.integration
 def test_guard_document_version_identity_and_reversion(
-    migrated_database: dict[str, Any],
+    isolated_database: dict[str, Any], tmp_path: Path,
 ) -> None:
     """Verifies that knowledge.document_versions preserves identity and prevents status reversion."""
+    root=Path(__file__).resolve().parents[2]
+    legacy_migrations=tmp_path/'legacy_migrations'
+    legacy_migrations.mkdir()
+    for migration in sorted((root/'database/migrations').glob('*.sql')):
+        if migration.name<'0014':shutil.copyfile(migration,legacy_migrations/migration.name)
+    run_migrations(isolated_database['owner_url'],legacy_migrations)
+    migrated_database=isolated_database
+
     owner_url = migrated_database["owner_url"]
     app_url = migrated_database["app_url"]
 
@@ -210,6 +221,8 @@ def test_guard_document_version_identity_and_reversion(
                 """,
                 (tenant_id, workspace_id, ver_id, doc_id, 1, "docs/v1.pdf", sha256),
             )
+
+    run_migrations(owner_url,root/'database/migrations')
 
     try:
         with psycopg.connect(app_url) as app:

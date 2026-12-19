@@ -102,10 +102,11 @@ class PostgresOutboxEventBus(EventBus):
         aggregate_type: str | None = None,
         aggregate_id: str | UUID | None = None,
         event_id: str | UUID | None = None,
+        event_type: str | None = None,
     ) -> tuple[str, str, str, str, str, str, dict[str, Any]]:
         tenant_id, workspace_id = cls._parse_partition_key(key)
         resolved_aggregate_id = cls._aggregate_id(payload, aggregate_id)
-        event_type = payload.get("type")
+        event_type = event_type or payload.get("type")
         if not isinstance(event_type, str) or not event_type:
             raise ValueError("Outbox payload requires a non-empty type")
         resolved_event_id = str(UUID(str(event_id))) if event_id is not None else str(payload.get("id") or uuid4())
@@ -197,6 +198,7 @@ class PostgresOutboxEventBus(EventBus):
         aggregate_type: str | None = None,
         aggregate_id: str | UUID | None = None,
         event_id: str | UUID | None = None,
+        event_type: str | None = None,
         available_at: datetime | None = None,
         set_rls: bool = False,
     ) -> str:
@@ -209,6 +211,7 @@ class PostgresOutboxEventBus(EventBus):
             aggregate_type=aggregate_type,
             aggregate_id=aggregate_id,
             event_id=event_id,
+            event_type=event_type,
         )
         (
             resolved_event_id,

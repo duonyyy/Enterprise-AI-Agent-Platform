@@ -37,6 +37,7 @@ from agent_runtime.persistence.run_lifecycle_repository import RunLifecycleRepos
 from jobs_worker.worker import JobWorker
 from jsonschema import Draft202012Validator
 from platform_common.event_bus import PostgresOutboxEventBus
+from run_migrations import discover_migration_files
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from scripts.test_postgres_fixture import (
@@ -1136,15 +1137,17 @@ def test_g6_d06_pg_dump_restore_and_app_role_rls(
             ).fetchone()[0]
             assert table_count == 63
 
-            # 2. Assert exactly 13 migrations applied in public.schema_migrations
+            # 2. Verify the complete canonical migration history survives restore.
             migrations = [
                 r[0]
                 for r in conn.execute(
                     "SELECT version FROM public.schema_migrations ORDER BY version"
                 ).fetchall()
             ]
-            assert len(migrations) == 13
-            assert migrations[-1] == "0013"
+            assert migrations == [
+                migration.version
+                for migration in discover_migration_files(ROOT / "database/migrations")
+            ]
 
             # 3. Assert runs and jobs state restored faithfully
             assert conn.execute(
