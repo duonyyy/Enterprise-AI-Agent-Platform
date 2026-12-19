@@ -217,7 +217,9 @@ def test_actual_empty_engine_output_does_not_mark_required_region_blank(image):
     assert assessment.empty == ((9, 0),)
 
 
-def test_async_heartbeat_runs_during_real_ocr_and_task_cancellation_cleans_up(image):
+def test_async_heartbeat_runs_during_real_ocr_and_task_cancellation_cleans_up(image, monkeypatch):
+    from tests.fixtures.docker_input_barrier import hold_docker_input
+
     data = (ROOT / "artifacts/step08c5-gold/stress.png").read_bytes()
     frozen = json.loads(
         (ROOT / "artifacts/step08c5-gold/stress.json").read_text(encoding="utf-8-sig")
@@ -228,13 +230,22 @@ def test_async_heartbeat_runs_during_real_ocr_and_task_cancellation_cleans_up(im
 
     async def scenario():
         ticks = []
+        started, _release = hold_docker_input(monkeypatch)
+
+        async def heartbeat():
+            while True:
+                ticks.append(time.perf_counter())
+                await asyncio.sleep(0.01)
+
+        beat = asyncio.create_task(heartbeat())
         engine = adapter(image)
         task = asyncio.create_task(engine.recognize(data, region, limits=LIMITS))
         inspected = False
         try:
+            async with asyncio.timeout(20):
+                await started.get()
             for _ in range(150):
                 await asyncio.sleep(0.02)
-                ticks.append(time.monotonic())
                 if task.done():
                     break
                 current = await asyncio.to_thread(owned_containers, image)
@@ -279,6 +290,9 @@ def test_async_heartbeat_runs_during_real_ocr_and_task_cancellation_cleans_up(im
                         )
                         inspected = True
                         break
+            async with asyncio.timeout(5):
+                while len(ticks) < 2:
+                    await asyncio.sleep(0.01)
             assert len(ticks) >= 2 and inspected and not task.done()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -286,7 +300,10 @@ def test_async_heartbeat_runs_during_real_ocr_and_task_cancellation_cleans_up(im
         finally:
             if not task.done():
                 task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            await asyncio.gather(task, return_exceptions=True)
+            beat.cancel()
+            await asyncio.gather(beat, return_exceptions=True)
+            await engine.aclose()
         return ticks
 
     ticks = asyncio.run(scenario())

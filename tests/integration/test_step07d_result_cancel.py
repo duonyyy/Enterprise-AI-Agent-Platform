@@ -676,11 +676,11 @@ def test_terminal_commit_ack_loss_is_confirmed_without_redispatch(
     try:
         packet, data = seed_worker(migrated_database, worker_services, tmp_path, provider)
         if interruption == "heartbeat":
-            data["heartbeat_interval"] = 0.05
+            data["heartbeat_interval"] = 0.5
             packet.write_text(json.dumps(data))
         elif interruption in {"supervisor", "drain"}:
             # Isolate the supervisor notification from the independent heartbeat.
-            data.update(heartbeat_interval=120, lease_duration=120)
+            data.update(heartbeat_interval=120, lease_duration=360)
             if interruption == "drain":
                 data["interrupt_outer_confirmation"] = True
             packet.write_text(json.dumps(data))
@@ -1061,9 +1061,13 @@ def test_deadline_after_ledger_lock_wait_beats_result_success(
     worker = None
     try:
         packet, data = seed_worker(migrated_database, worker_services, tmp_path, provider)
-        data["wall_time"] = 8
+        # Finalization holds the run/job locks at this barrier. Keep the
+        # independent heartbeat outside the measured deadline window so its
+        # lock timeout cannot cancel the worker before the ledger query runs.
+        data.update(wall_time=20, heartbeat_interval=120, lease_duration=360)
         packet.write_text(json.dumps(data))
         worker = child(packet, migrated_database, stop="ledger_lock")
+        ledger_pid = int(worker.wait("LEDGER_PID:"))
         worker.wait("BARRIER:ledger_lock")
         with (
             psycopg.connect(migrated_database["owner_url"]) as blocker,
@@ -1076,23 +1080,39 @@ def test_deadline_after_ledger_lock_wait_beats_result_success(
             # Reach a short, measured pre-deadline window without extending a
             # pinned deadline or exceeding the finalizer's 1s lock budget.
             while observer.execute(
-                "SELECT execution_deadline_at-clock_timestamp()>interval '0.7 second' FROM runtime.runs WHERE id=%s",
+                "SELECT execution_deadline_at-clock_timestamp()>interval '0.85 second' FROM runtime.runs WHERE id=%s",
                 (data["run"],),
             ).fetchone()[0]:
                 threading.Event().wait(0.02)
             blocker.execute(
                 "SELECT id FROM ops.model_reservations WHERE run_id=%s FOR UPDATE", (data["run"],)
             ).fetchone()
+            blocker_pid = blocker.execute("SELECT pg_backend_pid()").fetchone()[0]
             (tmp_path / "ledger_lock.release").touch()
             end = time.monotonic() + 5
             while time.monotonic() < end:
                 waiting = observer.execute(
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%%SELECT a.response_ref,a.response_sha256%%'"
+                    "SELECT count(*) FROM pg_stat_activity WHERE pid=%s AND wait_event_type='Lock' AND %s=ANY(pg_blocking_pids(pid))",
+                    (ledger_pid, blocker_pid),
                 ).fetchone()[0]
                 if waiting:
                     break
                 threading.Event().wait(0.02)
-            assert waiting > 0
+            assert waiting > 0, {
+                "ledger_pid": ledger_pid,
+                "blocker_pid": blocker_pid,
+                "activity": observer.execute(
+                    "SELECT state,wait_event_type,wait_event,pg_blocking_pids(pid) FROM pg_stat_activity WHERE pid=%s",
+                    (ledger_pid,),
+                ).fetchone(),
+                "worker": [
+                    line
+                    for line in worker.diagnostics
+                    if line.startswith(
+                        ("BARRIER:", "PROGRESS:", "RESULT:", "DB_ERROR:", "FINALIZER_")
+                    )
+                ],
+            }
             assert observer.execute(
                 "SELECT clock_timestamp()<execution_deadline_at FROM runtime.runs WHERE id=%s",
                 (data["run"],),

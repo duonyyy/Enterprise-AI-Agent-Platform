@@ -98,7 +98,13 @@ async def main():
     class BarrierSession(AsyncSession):
         async def execute(self, statement, *positional, **kwargs):
             sql = " ".join(str(statement).split())
-            if in_finalization and sql.startswith("SELECT a.response_ref,a.response_sha256"):
+            if (
+                in_finalization
+                and args.stop == "ledger_lock"
+                and sql.startswith("SELECT a.response_ref,a.response_sha256")
+            ):
+                pid = (await super().execute(text("SELECT pg_backend_pid()"))).scalar_one()
+                print("LEDGER_PID:" + str(pid), flush=True)
                 await pause("ledger_lock")
             if (
                 in_finalization

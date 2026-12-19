@@ -491,9 +491,14 @@ def test_real_encrypted_pdf_rejected_without_password_or_repair(sandbox):
         asyncio.run(sandbox.extract(data))
 
 
-def test_real_parser_timeout_and_repeated_cancellation_leave_event_loop_and_cleanup_live(sandbox):
+def test_real_parser_timeout_and_repeated_cancellation_leave_event_loop_and_cleanup_live(
+    sandbox, monkeypatch
+):
+    from tests.fixtures.docker_input_barrier import hold_docker_input
+
     async def run():
         ticks = 0
+        started, _release = hold_docker_input(monkeypatch)
 
         async def heartbeat():
             nonlocal ticks
@@ -505,8 +510,16 @@ def test_real_parser_timeout_and_repeated_cancellation_leave_event_loop_and_clea
         try:
             with pytest.raises(PdfSandboxError, match="^pdf_timeout$"):
                 await sandbox.extract(pdf((Page(),)), replace(PDF_LIMITS, wall_time_seconds=1))
+            # Discard any start from the timed-out invocation. The next barrier
+            # must belong to the cancellation invocation's real Docker CLI.
+            while not started.empty():
+                started.get_nowait()
             task = asyncio.create_task(sandbox.extract(pdf(tuple(Page() for _ in range(100)))))
-            await asyncio.sleep(0.2)
+            async with asyncio.timeout(20):
+                await started.get()
+                while ticks < 20:
+                    await asyncio.sleep(0.01)
+            assert not task.done()
             task.cancel()
             await asyncio.sleep(0.02)
             task.cancel()
