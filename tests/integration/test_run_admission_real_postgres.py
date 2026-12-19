@@ -72,7 +72,7 @@ def test_0009_upgrade_preserves_legacy_and_backfills_only_bound_audit(
     tmp_path: Path,
 ) -> None:
     """Upgrade real 0008 data; preserve legacy rows and refuse event-only receipt promotion."""
-    from run_migrations import run_migrations
+    from run_migrations import discover_migration_files, run_migrations
 
     old_chain = tmp_path / "through-0008"
     old_chain.mkdir()
@@ -114,7 +114,12 @@ def test_0009_upgrade_preserves_legacy_and_backfills_only_bound_audit(
             "INSERT INTO runtime.run_events (tenant_id,workspace_id,run_id,sequence,event_type,redacted_payload) VALUES (%s,%s,%s,1,'run.created',%s::jsonb)",
             (fx["t_a"], fx["w_a1"], legacy_id, json.dumps({"request_digest": "c" * 64})),
         )
-    assert run_migrations(owner_url) == ["0009", "0010", "0011", "0012", "0013"]
+    expected = [
+        migration.version
+        for migration in discover_migration_files(ROOT / "database/migrations")
+        if migration.seq >= 9
+    ]
+    assert run_migrations(owner_url) == expected
     assert run_migrations(owner_url) == []
     with psycopg.connect(owner_url) as conn:
         assert conn.execute(
