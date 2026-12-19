@@ -26,6 +26,8 @@ from platform_common.runtime_keys import ScopedRuntimeKeyResolver
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from tests.fixtures.docker_context import docker_context
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -66,7 +68,7 @@ def run():
     sandbox = OfficeSandbox(
         Path(shutil.which("docker")),
         image_id="sha256:" + config["profile"]["image_sha256"],
-        context="desktop-linux",
+        context=docker_context(),
         journal_path=Path(config["journal"]),
     )
 

@@ -14,6 +14,8 @@ from jobs_worker.knowledge.text_sandbox import TextSandbox, TextSandboxError
 from platform_common.e5_identity import EMBEDDING_REVISION
 from platform_common.parser_sandbox import ParserLimits
 
+from tests.fixtures.docker_context import docker_context
+
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = Path(
     os.environ.get("C2_TEXT_EVIDENCE_DIR", str(ROOT / "artifacts/evidence/step08c2-text-worker"))
@@ -26,7 +28,7 @@ def adapter(tmp_path):
     return TextSandbox(
         Path(shutil.which("docker")),
         image_id=image,
-        context="desktop-linux",
+        context=docker_context(),
         journal_path=(tmp_path / "cleanup.json").resolve(),
     )
 
@@ -127,7 +129,7 @@ def test_actual_container_configuration_has_no_network_mount_or_secrets(tmp_path
         info = json.loads(
             await asyncio.to_thread(
                 subprocess.check_output,
-                [str(sandbox._docker), "--context", "desktop-linux", "inspect", identity],
+                [str(sandbox._docker), "--context", docker_context(), "inspect", identity],
             )
         )[0]
         observed.append(info)

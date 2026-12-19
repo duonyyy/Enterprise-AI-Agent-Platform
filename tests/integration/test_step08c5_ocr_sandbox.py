@@ -32,6 +32,8 @@ from jobs_worker.knowledge.text_core import TextLimits
 from platform_common.e5_identity import EMBEDDING_REVISION
 from platform_common.parser_sandbox import ParserLimits
 
+from tests.fixtures.docker_context import docker_context
+
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = Path(os.environ.get("C5_OCR_EVIDENCE_DIR", str(ROOT / "artifacts/evidence/step08c5")))
 LIMITS = ParserLimits(30, 30, 3072 * 1048576, 1024 * 1048576, 32 * 1048576, 32)
@@ -53,9 +55,9 @@ def adapter(image):
             executable,
             vietnamese_image_id=identity,
             english_image_id=record["EnglishImageId"],
-            context="desktop-linux",
+            context=docker_context(),
         )
-    return TesseractRasterSandbox(executable, image_id=identity, context="desktop-linux")
+    return TesseractRasterSandbox(executable, image_id=identity, context=docker_context())
 
 
 def owned_containers(image):
@@ -64,7 +66,7 @@ def owned_containers(image):
         [
             str(executable),
             "--context",
-            "desktop-linux",
+            docker_context(),
             "ps",
             "-aq",
             "--no-trunc",
@@ -85,7 +87,9 @@ def golden(case_id):
     labels = json.loads(labels_path.read_text(encoding="utf-8"))
     case = next(c for c in labels["cases"] if c["id"] == case_id)
     frozen = next(c for c in manifest["cases"] if c["id"] == case_id)
-    data = Path(frozen["path"]).read_bytes()
+    data = (
+        ROOT / "artifacts/step08c5-gold" / frozen["path"].replace("\\", "/").rsplit("/", 1)[-1]
+    ).read_bytes()
     assert hashlib.sha256(data).hexdigest() == frozen["sha256"]
     region = RasterRegion(
         RasterPage(7, labels["width"], labels["height"]), 0, 0, 0, labels["width"], labels["height"]
@@ -240,7 +244,7 @@ def test_async_heartbeat_runs_during_real_ocr_and_task_cancellation_cleans_up(im
                     executable, _ = image
                     raw = await asyncio.to_thread(
                         subprocess.check_output,
-                        [str(executable), "--context", "desktop-linux", "inspect", identity],
+                        [str(executable), "--context", docker_context(), "inspect", identity],
                         timeout=10,
                     )
                     record = json.loads(raw)[0]
@@ -341,7 +345,7 @@ def test_bilingual_branches_share_one_total_output_budget_and_cleanup(image):
     _, data, region = golden("clean-en")
     executable, identity = image
     probe = asyncio.run(
-        TesseractRasterSandbox(executable, image_id=identity, context="desktop-linux").recognize(
+        TesseractRasterSandbox(executable, image_id=identity, context=docker_context()).recognize(
             data, region, limits=LIMITS
         )
     )

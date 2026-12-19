@@ -15,6 +15,7 @@ from jobs_worker.knowledge.pdf_ocr_sandbox import PdfOcrSandbox
 from jobs_worker.knowledge.pdf_sandbox import PdfSandbox, PdfSandboxError
 from jobs_worker.knowledge.text_core import Span
 
+from tests.fixtures.docker_context import docker_context
 from tests.fixtures.step08c4.pdf_gold import Page, pdf
 from tests.fixtures.step08c5.pdf_gold import scanned_pdf
 from tests.fixtures.step08c6.evidence import EVIDENCE, GOLD
@@ -31,14 +32,14 @@ def sandbox(journal):
         PdfSandbox(
             executable,
             image_id=config["pdf_image"],
-            context="desktop-linux",
+            context=docker_context(),
             journal_path=journal.with_name(journal.stem + "-pdf.json"),
         ),
         BilingualRasterSandbox(
             executable,
             vietnamese_image_id=config["vietnamese_image"],
             english_image_id=config["english_image"],
-            context="desktop-linux",
+            context=docker_context(),
             vietnamese_journal=journal.with_name(journal.stem + "-vi.json"),
             english_journal=journal.with_name(journal.stem + "-en.json"),
         ),

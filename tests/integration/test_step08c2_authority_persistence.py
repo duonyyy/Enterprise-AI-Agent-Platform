@@ -127,9 +127,9 @@ def processing_env(environment, redis_resource, monkeypatch):
     }
     env["tokens"] = {role: pair[1] for role, pair in env["sessions"].items()}
     # Actual observed image bytes, not a placeholder digest; never executed here.
-    image = docker(
-        "image", "inspect", "--format", "{{.Id}}", "eap-c5-ocr:20261217-final-vi"
-    ).removeprefix("sha256:")
+    image = docker("image", "inspect", "--format", "{{.Id}}", "postgres:16-alpine").removeprefix(
+        "sha256:"
+    )
     profile = {
         "parser_id": "authority-persistence-fixture",
         "parser_version": "1.0",

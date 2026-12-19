@@ -1,3 +1,7 @@
 # PostgreSQL init scripts must also run from Windows checkouts.
 *.sh text eol=lf
 *.sql text eol=lf
+# This profile's raw bytes are part of the qualified PDF image identity.
+infra/knowledge-pdf/qualification-profile.json -text -diff
+tests/fixtures/step08c5/gold_labels.json text eol=lf
+tests/fixtures/step08c5/pdf_holdout_labels.json text eol=lf

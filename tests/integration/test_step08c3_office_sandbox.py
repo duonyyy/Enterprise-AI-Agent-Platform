@@ -14,6 +14,7 @@ import pytest
 from jobs_worker.knowledge.office_sandbox import OfficeSandbox, OfficeSandboxError
 from platform_common.parser_sandbox import ParserLimits
 
+from tests.fixtures.docker_context import docker_context
 from tests.fixtures.step08c3.office_gold import (
     DOCX_TEXT,
     PPTX_TEXT,
@@ -39,7 +40,7 @@ def sandbox(tmp_path):
     return OfficeSandbox(
         Path(shutil.which("docker")),
         image_id=image,
-        context="desktop-linux",
+        context=docker_context(),
         journal_path=(tmp_path / "office.json").resolve(),
     )
 

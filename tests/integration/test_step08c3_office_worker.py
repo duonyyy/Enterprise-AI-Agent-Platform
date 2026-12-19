@@ -31,6 +31,7 @@ from jobs_worker.leases import LostJobLeaseError
 from jobs_worker.worker import JobWorker
 from platform_common.ingest_sessions import RedisIngestSessionAuthority
 
+from tests.fixtures.docker_context import docker_context
 from tests.fixtures.step08c3.office_gold import (
     DOCX_TEXT,
     PPTX_TEXT,
@@ -124,7 +125,7 @@ def composed(env, repo, store, sessions, counter, journal, *, lease_seconds=30, 
     sandbox = OfficeSandbox(
         Path(shutil.which("docker")),
         image_id=env["office_image"],
-        context="desktop-linux",
+        context=docker_context(),
         journal_path=journal,
     )
     storage = ProcessingStorage(

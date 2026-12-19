@@ -17,6 +17,7 @@ from jobs_worker.knowledge.text_adapters import LocalE5Tokenizer, UnicodeGraphem
 from jobs_worker.knowledge.text_core import Span
 from platform_common.e5_identity import EMBEDDING_REVISION
 
+from tests.fixtures.docker_context import docker_context
 from tests.fixtures.step08c4.pdf_gold import Page, pdf, png_center_rgb, unicode_pdf
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,7 +83,7 @@ def sandbox():
                 (directory / (r.png_sha256 + ".png")).write_bytes(r.png)
             return result
 
-    return RecordedSandbox(Path(docker), image_id=identity, context="desktop-linux")
+    return RecordedSandbox(Path(docker), image_id=identity, context=docker_context())
 
 
 def test_real_text_blank_repeated_pages_and_exact_cross_page_chunk_sources(sandbox):
@@ -143,7 +144,7 @@ def test_real_late_daemon_create_after_lost_ack_is_reconciled_before_return(sand
 
     async def run():
         adapter = LostAck(
-            Path(shutil.which("docker")), image_id=sandbox._image_id, context="desktop-linux"
+            Path(shutil.which("docker")), image_id=sandbox._image_id, context=docker_context()
         )
         with pytest.raises(PdfSandboxError, match="^pdf_timeout$"):
             await adapter.extract(pdf())
@@ -157,7 +158,7 @@ def test_real_late_daemon_create_after_lost_ack_is_reconciled_before_return(sand
         [
             shutil.which("docker"),
             "--context",
-            "desktop-linux",
+            docker_context(),
             "ps",
             "-aq",
             "--filter",
@@ -347,7 +348,7 @@ def test_owned_actual_image_resource_and_egress_canaries(sandbox):
 
     owner = uuid.uuid4().hex
     name = "eap-c4-probe-" + owner
-    docker = [shutil.which("docker"), "--context", "desktop-linux"]
+    docker = [shutil.which("docker"), "--context", docker_context()]
     code = """import errno,json,os,socket,subprocess,sys
 r={"uid":os.getuid()}
 try:
@@ -462,7 +463,7 @@ def test_real_encrypted_pdf_rejected_without_password_or_repair(sandbox):
     command = [
         shutil.which("docker"),
         "--context",
-        "desktop-linux",
+        docker_context(),
         "run",
         "--rm",
         "--network",
@@ -521,7 +522,7 @@ def test_real_parser_timeout_and_repeated_cancellation_leave_event_loop_and_clea
         [
             shutil.which("docker"),
             "--context",
-            "desktop-linux",
+            docker_context(),
             "ps",
             "-aq",
             "--filter",

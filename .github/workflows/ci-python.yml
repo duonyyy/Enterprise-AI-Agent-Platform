@@ -149,6 +149,12 @@ jobs:
           docker pull qdrant/qdrant:v1.9.0
           docker build -t enterprise-agent-platform-minio:2025-10-15 infra/minio
 
+      - name: Prepare pinned Knowledge test resources
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          uv run python scripts/prepare_knowledge_ci.py --context default
+
       - name: Run Contract & Core Tests
         env:
           # Core unit imports require settings; live SQL uses the owned Docker fixture.
@@ -162,7 +168,7 @@ jobs:
           TEST_REDIS_URL: redis://localhost:6379/15
           TEST_REDIS_E2E_URL: redis://localhost:6379/14
         run: |
-          uv run pytest tests/contract/ tests/security/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v
+          uv run pytest tests/contract/ tests/security/ tests/unit/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-tests.xml
 
       - name: Retain sanitized database test evidence
         if: always()
@@ -170,6 +176,15 @@ jobs:
         with:
           name: step01-postgres-evidence
           path: artifacts/evidence/step01-fixtures/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Retain Knowledge test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: knowledge-test-results
+          path: artifacts/evidence/ci-tests.xml
           if-no-files-found: warn
           retention-days: 7
 

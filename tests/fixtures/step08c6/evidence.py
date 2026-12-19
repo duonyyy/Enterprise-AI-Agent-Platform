@@ -6,7 +6,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[3]
 QUALIFIED = ROOT / "artifacts/evidence/step08c6"
-GOLD = QUALIFIED / "gold"
+GOLD = Path(os.environ.get("C6_GOLD_DIR", str(QUALIFIED / "gold")))
 
 
 def evidence_directory() -> Path:

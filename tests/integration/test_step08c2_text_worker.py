@@ -21,6 +21,7 @@ from jobs_worker.knowledge.text_sandbox import TEXT_CONFIG_SHA256, TextSandbox
 from jobs_worker.worker import JobWorker
 from platform_common.ingest_sessions import RedisIngestSessionAuthority
 
+from tests.fixtures.docker_context import docker_context
 from tests.integration.test_knowledge_intake import connections
 from tests.integration.test_step08c2_authority_persistence import admitted, bind, owner, rows
 from tests.integration.test_step08c2_authority_persistence import environment as c2_environment
@@ -65,7 +66,7 @@ def composed(env, repo, store, sessions, counter, journal, *, lease_seconds=30):
     sandbox = TextSandbox(
         Path(shutil.which("docker")),
         image_id=env["text_image"],
-        context="desktop-linux",
+        context=docker_context(),
         journal_path=journal,
     )
     storage = ProcessingStorage(
@@ -431,7 +432,7 @@ def test_actual_busy_text_parser_heartbeat_cancel_revoke_and_restart(
                     recovery = TextSandbox(
                         Path(shutil.which("docker")),
                         image_id=env["text_image"],
-                        context="desktop-linux",
+                        context=docker_context(),
                         journal_path=journal,
                     )
                     await recovery.reconcile()

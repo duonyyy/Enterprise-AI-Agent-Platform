@@ -39,6 +39,7 @@ from jobs_worker.worker import JobWorker
 from platform_common.ingest_sessions import RedisIngestSessionAuthority
 from sqlalchemy.exc import OperationalError
 
+from tests.fixtures.docker_context import docker_context
 from tests.fixtures.step08c4.pdf_gold import Page, pdf, png_center_rgb
 from tests.integration.test_knowledge_intake import (
     app,
@@ -125,7 +126,7 @@ def composed(env, repo, store, sessions, counter, *, lease_seconds=30, heartbeat
     sandbox = sandbox or PdfSandbox(
         Path(shutil.which("docker")),
         image_id=env["pdf_image"],
-        context="desktop-linux",
+        context=docker_context(),
         journal_path=(EVIDENCE / ("journal-" + uuid4().hex + ".json")).resolve(),
     )
     storage = ProcessingStorage(
@@ -719,7 +720,7 @@ def test_live_parser_heartbeat_revocation_cancellation_and_physical_crash(
                     sandbox = PdfSandbox(
                         Path(shutil.which("docker")),
                         image_id=env["pdf_image"],
-                        context="desktop-linux",
+                        context=docker_context(),
                         journal_path=journal,
                     )
                     _processing, _storage, consumer = composed(
@@ -750,7 +751,7 @@ def test_live_parser_heartbeat_revocation_cancellation_and_physical_crash(
                                 command = [
                                     shutil.which("docker"),
                                     "--context",
-                                    "desktop-linux",
+                                    docker_context(),
                                     "inspect",
                                     record["name"],
                                 ]
@@ -794,7 +795,7 @@ def test_live_parser_heartbeat_revocation_cancellation_and_physical_crash(
                     recovery = PdfSandbox(
                         Path(shutil.which("docker")),
                         image_id=env["pdf_image"],
-                        context="desktop-linux",
+                        context=docker_context(),
                         journal_path=journal,
                     )
                     await recovery.reconcile()
@@ -806,7 +807,7 @@ def test_live_parser_heartbeat_revocation_cancellation_and_physical_crash(
                     [
                         shutil.which("docker"),
                         "--context",
-                        "desktop-linux",
+                        docker_context(),
                         "ps",
                         "-aq",
                         "--filter",
