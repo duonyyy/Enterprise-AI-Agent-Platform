@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
+from platform_common.ingest_authority import SessionBinding
 from pydantic import JsonValue
 
 Payload = dict[str, JsonValue]
@@ -26,6 +27,7 @@ class Actor:
     tenant_id: UUID
     workspace_id: UUID
     user_id: UUID
+    session: SessionBinding | None = None
 
     def params(self) -> dict[str, object]:
         return {

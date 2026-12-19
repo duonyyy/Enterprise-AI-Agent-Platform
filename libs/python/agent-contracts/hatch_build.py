@@ -11,7 +11,14 @@ class CanonicalSchemaBuildHook(BuildHookInterface):
         includes = build_data["force_include"]
         if not isinstance(includes, dict):
             raise TypeError("Hatch force_include must be a mapping")
-        for name in ("agent-spec", "execution-grant", "execution-state", "run-result", "knowledge-api"):
+        for name in (
+            "agent-spec",
+            "execution-grant",
+            "execution-state",
+            "run-result",
+            "knowledge-api",
+            "knowledge-processing",
+        ):
             relative = Path("agent_contracts/schemas") / (name + ".v1.schema.json")
             canonical = (project / "../../../contracts/jsonschema" / relative.name).resolve()
             embedded = project / "src" / relative

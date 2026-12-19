@@ -1,11 +1,14 @@
 """Short RLS-scoped transactions for Knowledge control and durable intake admission."""
 
+import hashlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import cast
 from uuid import UUID, uuid4, uuid5
 
+from agent_contracts.knowledge_intake import canonical_intake
+from agent_contracts.knowledge_processing import parse_processing, validate_processing
 from control_api.core.audit import AuditEventWrite, write_audit_event
 from control_api.modules.knowledge.dto.validation import canonical, validate
 from control_api.modules.knowledge.models.contracts import (
@@ -15,7 +18,9 @@ from control_api.modules.knowledge.models.contracts import (
     Payload,
     Reservation,
 )
+from control_api.modules.knowledge.models.processing import ProcessingAdmission
 from platform_common.event_bus import PostgresOutboxEventBus
+from platform_common.ingest_authority import IngestAuthorityDenied, SessionAuthorityUnavailable
 from platform_common.rls import set_rls_context
 from pydantic import JsonValue
 from sqlalchemy import text
@@ -55,8 +60,17 @@ def receipt_view(row: Row) -> Payload:
 
 
 class KnowledgeRepository:
-    def __init__(self, factory: Callable[[], AsyncSession]) -> None:
+    def __init__(
+        self,
+        factory: Callable[[], AsyncSession],
+        processing: ProcessingAdmission | None = None,
+        pdf_processing: ProcessingAdmission | None = None,
+        office_processing: ProcessingAdmission | None = None,
+    ) -> None:
         self.factory = factory
+        self.processing = processing
+        self.pdf_processing = pdf_processing
+        self.office_processing = office_processing
 
     async def record_denied(self, actor: Actor, code: str) -> None:
         # A previously authenticated actor can lose membership during admission.
@@ -83,7 +97,9 @@ class KnowledgeRepository:
             )
 
     @asynccontextmanager
-    async def transaction(self, actor: Actor) -> AsyncIterator[tuple[AsyncSession, str]]:
+    async def transaction(
+        self, actor: Actor, *, processing: bool = False
+    ) -> AsyncIterator[tuple[AsyncSession, str]]:
         async with self.factory() as session, session.begin():
             await session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
             await set_rls_context(
@@ -92,8 +108,12 @@ class KnowledgeRepository:
                 workspace_id=str(actor.workspace_id),
                 user_id=str(actor.user_id),
             )
-            await session.execute(text("SET LOCAL lock_timeout='5s'"))
-            await session.execute(text("SET LOCAL statement_timeout='10s'"))
+            if processing:
+                await session.execute(text("SET LOCAL lock_timeout='1s'"))
+                await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            else:
+                await session.execute(text("SET LOCAL lock_timeout='5s'"))
+                await session.execute(text("SET LOCAL statement_timeout='10s'"))
             result = await session.execute(
                 text("""
                 SELECT m.role FROM iam.memberships m
@@ -492,6 +512,21 @@ class KnowledgeRepository:
         plan: Payload,
         profile_hash: str,
     ) -> Reservation:
+        processing_profile = None
+        admission = (
+            self.pdf_processing
+            if plan["extension"] == ".pdf"
+            else self.office_processing
+            if plan["extension"] in (".docx", ".pptx")
+            else self.processing
+        )
+        if admission is not None and plan["extension"] in admission.extensions:
+            if actor.session is None:
+                raise KnowledgeError("authority_denied", 403)
+            await admission.sessions.verify(actor.session)
+            processing_profile = parse_processing(
+                "ProfilePin", admission.profile_bytes, limit_bytes=65536
+            )
         async with self.transaction(actor) as (s, role):
             await self.base(s, actor, role, base_id, "write")
             p = {**actor.params(), "base_id": base_id, "key": key}
@@ -587,10 +622,12 @@ class KnowledgeRepository:
                             text("""INSERT INTO knowledge.document_versions
                     (tenant_id,workspace_id,id,document_id,base_id,version,object_key,checksum_sha256,
                      upload_key,request_sha256,uploader_id,upload_metadata,admission_plan,profile_sha256,
-                     format_profile_id,file_size_bytes,receipt_phase,reservation_token,reservation_until)
+                     format_profile_id,file_size_bytes,receipt_phase,reservation_token,reservation_until,
+                     intake_contract_version,processing_profile,processing_profile_sha256)
                     VALUES(:tenant_id,:workspace_id,:id,:document_id,:base_id,:version,:object_key,:checksum,
                      :key,:request_hash,:user_id,CAST(:metadata AS jsonb),CAST(:plan AS jsonb),:profile_hash,
-                     :profile_id,:size,'reserved',:token,clock_timestamp()+interval '15 minutes') RETURNING *,clock_timestamp() AS db_now"""),
+                     :profile_id,:size,'reserved',:token,clock_timestamp()+interval '15 minutes',
+                     :contract_version,CAST(:processing_profile AS jsonb),:processing_profile_hash) RETURNING *,clock_timestamp() AS db_now"""),
                             {
                                 **p,
                                 "id": version_id,
@@ -605,6 +642,17 @@ class KnowledgeRepository:
                                 "profile_id": plan["plan_id"],
                                 "size": metadata["size_bytes"],
                                 "token": uuid4(),
+                                "contract_version": "2.0"
+                                if processing_profile is not None
+                                else None,
+                                "processing_profile": canonical(processing_profile).decode()
+                                if processing_profile is not None
+                                else None,
+                                "processing_profile_hash": hashlib.sha256(
+                                    canonical(processing_profile)
+                                ).hexdigest()
+                                if processing_profile is not None
+                                else None,
                             },
                         )
                     )
@@ -627,7 +675,7 @@ class KnowledgeRepository:
         document_id = UUID(str(row["document_id"]))
         base_id = UUID(str(row["base_id"]))
         snapshot: Payload = {
-            "schema_version": "1.0",
+            "schema_version": "2.0" if row.get("intake_contract_version") == "2.0" else "1.0",
             "tenant_id": str(actor.tenant_id),
             "workspace_id": str(actor.workspace_id),
             "base_id": str(base_id),
@@ -646,7 +694,13 @@ class KnowledgeRepository:
             },
             "authority_ref": None,
         }
-        validate("IntakeArtifact", snapshot)
+        if snapshot["schema_version"] == "2.0":
+            snapshot["authority_ref"] = "urn:eap:ingest-grant:v1:" + str(
+                uuid5(version_id, "runtime")
+            )
+            validate_processing("IntakeArtifactV2", snapshot)
+        else:
+            validate("IntakeArtifact", snapshot)
         return Reservation(
             version_id,
             document_id,
@@ -686,8 +740,42 @@ class KnowledgeRepository:
         intake_size: int,
         payload_ref: str,
     ) -> Payload:
-        async with self.transaction(actor) as (s, role):
+        # Redis verification is OUTSIDE the SQL transaction; freshness is checked
+        # again after domain locks and before commit. Never renew the parent.
+        parent = None
+        extension = cast(Payload, reservation.snapshot["admission_plan"])["extension"]
+        admission = (
+            self.pdf_processing
+            if extension == ".pdf"
+            else self.office_processing
+            if extension in (".docx", ".pptx")
+            else self.processing
+        )
+        if reservation.snapshot["schema_version"] == "2.0":
+            if admission is None or actor.session is None:
+                raise KnowledgeError("authority_denied", 403)
+            try:
+                parent = await admission.sessions.verify(actor.session)
+            except IngestAuthorityDenied:
+                raise KnowledgeError("authority_denied", 403) from None
+            except SessionAuthorityUnavailable:
+                raise KnowledgeError("backend_unavailable", 503) from None
+        async with self.transaction(
+            actor, processing=reservation.snapshot["schema_version"] == "2.0"
+        ) as (s, role):
             r = reservation
+            if parent is not None:
+                identity = await s.execute(
+                    text("""SELECT id FROM iam.users WHERE id=:user_id
+                      AND issuer=:ingest_issuer AND subject=:ingest_subject FOR SHARE"""),
+                    {
+                        **actor.params(),
+                        "ingest_issuer": parent.binding.issuer,
+                        "ingest_subject": parent.binding.subject,
+                    },
+                )
+                if identity.scalar_one_or_none() is None:
+                    raise KnowledgeError("authority_denied", 403)
             p = {
                 **actor.params(),
                 "base_id": r.base_id,
@@ -728,6 +816,10 @@ class KnowledgeRepository:
             )
             if row["receipt_phase"] == "accepted":
                 return receipt_view(row)
+            if canonical(self.reservation(actor, row, True, False).snapshot) != canonical(
+                r.snapshot
+            ):
+                raise KnowledgeError("corrupt_document", 422)
             if (
                 row["reservation_token"] != r.token
                 or cast(datetime, row["reservation_until"]) <= cast(datetime, row["db_now"])
@@ -737,10 +829,102 @@ class KnowledgeRepository:
                 raise KnowledgeError("lease_lost", 409)
             initial = uuid5(r.version_id, "ingestion")
             runtime = uuid5(r.version_id, "runtime")
+            grant_params: dict[str, object] = {
+                "ciphertext": None,
+                "key_id": None,
+                "issued": None,
+                "expiry": None,
+                "payload_hash": None,
+                "payload_size": None,
+            }
+            if row["intake_contract_version"] == "2.0":
+                if admission is None or parent is None:
+                    raise KnowledgeError("authority_denied", 403)
+                exact_intake = canonical(r.snapshot)
+                exact_intake_hash = hashlib.sha256(exact_intake).hexdigest()
+                exact_prefix = r.original_key.split("/original/", 1)[0]
+                if (
+                    intake_hash != exact_intake_hash
+                    or intake_size != len(exact_intake)
+                    or intake_key != exact_prefix + "/intake/" + exact_intake_hash + ".json"
+                ):
+                    raise KnowledgeError("corrupt_document", 422)
+                # Reconstruct exactly the object that the service has written
+                # and read back. It contains no envelope, avoiding circular hashes.
+                payload: Payload = {
+                    k: r.snapshot[k]
+                    for k in (
+                        "schema_version",
+                        "tenant_id",
+                        "workspace_id",
+                        "base_id",
+                        "document_id",
+                        "document_version_id",
+                        "runtime_job_id",
+                        "ingestion_job_id",
+                        "uploader_id",
+                        "profile_sha256",
+                        "authority_ref",
+                    )
+                }
+                payload.update(
+                    intake={"key": intake_key, "sha256": intake_hash, "size_bytes": intake_size},
+                    original_sha256=str(row["checksum_sha256"]).strip(),
+                )
+                validate_processing("IngestionPayloadV2", payload)
+                raw_payload = canonical_intake(payload)
+                digest = hashlib.sha256(raw_payload).hexdigest()
+                prefix = r.original_key.split("/original/", 1)[0]
+                if payload_ref != prefix + "/job/" + digest + ".json":
+                    raise KnowledgeError("corrupt_document", 422)
+                now = (await s.execute(text("SELECT clock_timestamp()"))).scalar_one()
+                aad: Payload = {
+                    "purpose": "knowledge_parse_chunk",
+                    "revision": "1.0",
+                    "key_id": admission.key_id,
+                    **{
+                        k: payload[k]
+                        for k in (
+                            "tenant_id",
+                            "workspace_id",
+                            "base_id",
+                            "document_id",
+                            "document_version_id",
+                            "runtime_job_id",
+                            "ingestion_job_id",
+                        )
+                    },
+                    "user_id": str(actor.user_id),
+                    "deletion_epoch": int(doc["deletion_epoch"]),
+                    "original_sha256": payload["original_sha256"],
+                    "intake_sha256": intake_hash,
+                    "payload_sha256": digest,
+                    "admission_plan_sha256": str(row["profile_sha256"]),
+                    "processing_profile_sha256": str(row["processing_profile_sha256"]),
+                }
+                # The immutable SQL pin must match the current trusted issuer;
+                # never repin an existing reservation after configuration change.
+                if (
+                    hashlib.sha256(admission.profile_bytes).hexdigest()
+                    != row["processing_profile_sha256"]
+                ):
+                    raise KnowledgeError("backend_unavailable", 503)
+                envelope = admission.cipher.issue(aad, parent, now=now)
+                grant_params = {
+                    "ciphertext": envelope.ciphertext,
+                    "key_id": envelope.key_id,
+                    "issued": envelope.issued_at,
+                    "expiry": envelope.expires_at,
+                    "payload_hash": digest,
+                    "payload_size": len(raw_payload),
+                }
             await s.execute(
-                text("""INSERT INTO runtime.jobs(tenant_id,workspace_id,id,job_type,payload_ref,max_attempts)
-                VALUES(:tenant_id,:workspace_id,:runtime,'ingest',:payload_ref,3)"""),
-                {**p, "runtime": runtime, "payload_ref": payload_ref},
+                text("""INSERT INTO runtime.jobs(tenant_id,workspace_id,id,job_type,payload_ref,max_attempts,
+                  ingest_authority_ciphertext,ingest_authority_key_id,ingest_authority_issued_at,
+                  ingest_authority_expires_at,ingest_payload_sha256,ingest_payload_size_bytes)
+                VALUES(:tenant_id,:workspace_id,:runtime,'ingest',:payload_ref,3,
+                  :ciphertext,:key_id,:issued,:expiry,:payload_hash,:payload_size)"""),
+                {**p, "runtime": runtime, "payload_ref": payload_ref, **grant_params},
             )
             await s.execute(
                 text("""INSERT INTO knowledge.ingestion_jobs(tenant_id,workspace_id,id,document_version_id,runtime_job_id)
@@ -809,6 +993,8 @@ class KnowledgeRepository:
                 .mappings()
                 .one()
             )
+            if parent is not None:
+                parent.require_fresh()
             return receipt_view(updated)
 
     async def recover_acceptance(
@@ -1018,9 +1204,23 @@ class KnowledgeRepository:
                 "ingestion_job_id": str(row["id"]),
                 "document_version_id": str(row["document_version_id"]),
                 "status": str(row["status"]),
-                "stage": "queued" if row["status"] == "queued" else "terminal",
+                # There is no durable D substage in C. Expose only the C
+                # milestone actually observed; a running job is not terminal.
+                "stage": "queued"
+                if row["status"] == "queued"
+                else (
+                    ("chunk" if version["parse_manifest_ref"] is not None else "parse")
+                    if row["status"] == "running"
+                    else "terminal"
+                ),
                 "attempt": int(str(row["attempt"])),
-                "error_code": cast(str | None, row["error_code"]),
+                # Processing diagnostics have a separate internal vocabulary.
+                # Project into the existing public contract; no new endpoint,
+                # enum or leaked parser exception is needed for these failures.
+                "error_code": {
+                    "integrity_mismatch": "corrupt_document",
+                    "outcome_unknown": "unsafe_retry",
+                }.get(str(row["error_code"]), cast(str | None, row["error_code"])),
                 "missing_units": [],
                 "finished_at": timestamp(row["finished_at"]),
             }

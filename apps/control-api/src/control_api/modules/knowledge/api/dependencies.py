@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import UUID
 
+from agent_contracts.knowledge_processing import parse_processing
 from control_api.core.auth import (
     AuthenticatedUserContext,
     SessionWorkspaceContext,
@@ -12,15 +13,58 @@ from control_api.core.auth import (
 )
 from control_api.core.database import AsyncSessionLocal
 from control_api.core.settings import settings
-from control_api.modules.knowledge.models.contracts import Actor
+from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError
+from control_api.modules.knowledge.models.processing import ProcessingAdmission
 from control_api.modules.knowledge.repositories.repository import KnowledgeRepository
 from control_api.modules.knowledge.repositories.storage import KnowledgeObjects
 from fastapi import Depends, Request
 from platform_common.object_store import S3SigV4ObjectStore
 
 
-def get_repository() -> KnowledgeRepository:
-    return KnowledgeRepository(AsyncSessionLocal)
+def get_repository(request: Request) -> KnowledgeRepository:
+    if (
+        settings.knowledge_pdf_text_processing_enabled
+        and settings.knowledge_pdf_ocr_processing_enabled
+    ):
+        raise KnowledgeError("backend_unavailable", 503)
+    processing = None
+    if settings.knowledge_text_processing_enabled:
+        processing = getattr(request.app.state, "knowledge_processing_admission", None)
+        if not isinstance(processing, ProcessingAdmission):
+            raise KnowledgeError("backend_unavailable", 503)
+    pdf_processing = None
+    if settings.knowledge_pdf_text_processing_enabled:
+        pdf_processing = getattr(request.app.state, "knowledge_pdf_processing_admission", None)
+        if not isinstance(pdf_processing, ProcessingAdmission) or pdf_processing.extensions != (
+            ".pdf",
+        ):
+            raise KnowledgeError("backend_unavailable", 503)
+        if (
+            parse_processing("ProfilePin", pdf_processing.profile_bytes, limit_bytes=65536)["ocr"]
+            is not None
+        ):
+            raise KnowledgeError("backend_unavailable", 503)
+    if settings.knowledge_pdf_ocr_processing_enabled:
+        pdf_processing = getattr(request.app.state, "knowledge_pdf_ocr_processing_admission", None)
+        if (
+            not isinstance(pdf_processing, ProcessingAdmission)
+            or pdf_processing.extensions != (".pdf",)
+            or parse_processing("ProfilePin", pdf_processing.profile_bytes, limit_bytes=65536)[
+                "ocr"
+            ]
+            is None
+        ):
+            raise KnowledgeError("backend_unavailable", 503)
+    office_processing = None
+    if settings.knowledge_office_processing_enabled:
+        office_processing = getattr(
+            request.app.state, "knowledge_office_processing_admission", None
+        )
+        if not isinstance(
+            office_processing, ProcessingAdmission
+        ) or office_processing.extensions != (".docx", ".pptx"):
+            raise KnowledgeError("backend_unavailable", 503)
+    return KnowledgeRepository(AsyncSessionLocal, processing, pdf_processing, office_processing)
 
 
 async def context(

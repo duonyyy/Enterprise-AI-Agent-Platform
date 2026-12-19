@@ -1,0 +1,20 @@
+{
+  "approval": "KN-C4-SEC rev1.0 N1-N4",
+  "repository": "bblanchon/pdfium-binaries",
+  "release": "chromium/8206",
+  "version": "161.0.8206.0",
+  "archive_url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8206/pdfium-linux-x64.tgz",
+  "archive_sha256": "d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89",
+  "attestation_sha256": "67c1594dd208bd64a4237ae572e8454db46597410ebf309a387d114f9c931d23",
+  "builder_commit": "eef255536b8752cbf8f71ea48e038a9e6d9e36f7",
+  "source_branch": "chromium/8206",
+  "source_head_observed": "9469fd74d12d2ed03cbbf600962d95cb032bf7b9",
+  "cve": "CVE-2026-153142",
+  "upstream_fix": "2a42d28da20eafbe9d80f36a5eef12446d2e4630",
+  "upstream_bug": "591529584",
+  "v8": false,
+  "xfa": false,
+  "binding": "pypdfium2==5.15.2",
+  "qualification_required": true,
+  "production_enabled": false
+}

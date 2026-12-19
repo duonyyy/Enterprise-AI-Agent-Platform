@@ -1,0 +1,6 @@
+assets/
+code/
+requirements.lock
+text_entry.py
+build_runtime.py
+bake_tokenizer.py

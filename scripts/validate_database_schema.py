@@ -29,6 +29,7 @@ EXPECTED_MIGRATIONS: Final[tuple[str, ...]] = (
     "0012_fenced_graph_checkpoints.sql",
     "0013_model_response_receipts_and_run_results.sql",
     "0014_knowledge_intake_receipts.sql",
+    "0015_knowledge_text_processing.sql",
 )
 
 APPROVED_DELTA_TABLES: Final[frozenset[str]] = frozenset({"iam.workspace_invitations"})
@@ -967,12 +968,24 @@ def validate_database_schema(migrations_dir: Path | None = None) -> list[str]:
     intake_executable, _ = _sql_structure(intake_sql)
     if FORBIDDEN_DDL_IN_POLICY_MIGRATION_RE.search(intake_executable):
         errors.append("0014 must not create or drop domain tables")
-    for required in ("receipt_phase_fields", "intake_identity_complete", "upload_scoped_key",
-                     "versions_document_base_fk", "receipt_initial_job_fk", "ingestion_runtime_fk",
-                     "intake_receipt_guard", "accepted_intake_job", "ingestion_one_active"):
+    for required in (
+        "receipt_phase_fields",
+        "intake_identity_complete",
+        "upload_scoped_key",
+        "versions_document_base_fk",
+        "receipt_initial_job_fk",
+        "ingestion_runtime_fk",
+        "intake_receipt_guard",
+        "accepted_intake_job",
+        "ingestion_one_active",
+    ):
         if required not in intake_executable:
             errors.append("0014 missing intake invariant: " + required)
-    if re.search(r"SECURITY\s+DEFINER|BYPASSRLS|DISABLE\s+ROW\s+LEVEL|CREATE\s+ROLE", intake_executable, re.I):
+    if re.search(
+        r"SECURITY\s+DEFINER|BYPASSRLS|DISABLE\s+ROW\s+LEVEL|CREATE\s+ROLE",
+        intake_executable,
+        re.IGNORECASE,
+    ):
         errors.append("0014 must preserve existing RLS and role boundaries")
 
     return errors

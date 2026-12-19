@@ -59,3 +59,14 @@ class AsyncRunExecutor(Protocol):
     async def execute(self, command: ExecutionCommand) -> ExecutionDisposition:
         """Execute the pinned run and return a typed disposition. None is never success."""
         ...
+
+
+class AsyncJobExecutor(Protocol):
+    """Cooperative extension port; cancellation must drain owned work before return.
+
+    COMPLETED means this queue work completed, never full Knowledge ingestion.
+    Executors must return the exact command fence. Ingest composition remains gated
+    on an approved issuer, verifier and processing state contract.
+    """
+
+    async def execute(self, command: ExecutionCommand) -> ExecutionDisposition: ...

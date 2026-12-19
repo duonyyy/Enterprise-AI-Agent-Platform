@@ -1,0 +1,2433 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eap:knowledge-processing:v1",
+  "$comment": "KN-C2-DELTA rev1.0 and KN-C4-DELTA rev1.0 P2 approved 2026-12-15. PDF extension is additive; independent replay, current authority/full lease fencing and exact profile qualification remain mandatory. Production disabled.",
+  "$defs": {
+    "IngestGrantAAD": {
+      "type": "object",
+      "properties": {
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ingestion_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtime_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "purpose": {
+          "const": "knowledge_parse_chunk"
+        },
+        "revision": {
+          "const": "1.0"
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deletion_epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "original_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "intake_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "payload_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "admission_plan_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "ingestion_job_id",
+        "runtime_job_id",
+        "user_id",
+        "purpose",
+        "revision",
+        "key_id",
+        "deletion_epoch",
+        "original_sha256",
+        "intake_sha256",
+        "payload_sha256",
+        "admission_plan_sha256",
+        "processing_profile_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "IngestGrant": {
+      "type": "object",
+      "properties": {
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ingestion_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtime_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "purpose": {
+          "const": "knowledge_parse_chunk"
+        },
+        "revision": {
+          "const": "1.0"
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deletion_epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "original_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "intake_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "payload_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "admission_plan_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "issuer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "parent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "parent_rotation_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "allowed_actions": {
+          "const": [
+            "parse_chunk"
+          ]
+        },
+        "granted_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "authority_expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        }
+      },
+      "required": [
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "ingestion_job_id",
+        "runtime_job_id",
+        "user_id",
+        "purpose",
+        "revision",
+        "key_id",
+        "deletion_epoch",
+        "original_sha256",
+        "intake_sha256",
+        "payload_sha256",
+        "admission_plan_sha256",
+        "processing_profile_sha256",
+        "issuer",
+        "subject",
+        "parent_session_id",
+        "parent_rotation_version",
+        "allowed_actions",
+        "granted_at",
+        "authority_expires_at"
+      ],
+      "additionalProperties": false
+    },
+    "IntakeArtifactV2": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "2.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "uploader_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ingestion_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtime_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "metadata": {
+          "$ref": "#/$defs/UploadMetadata"
+        },
+        "admission_plan": {
+          "$ref": "#/$defs/AdmissionPlan"
+        },
+        "profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "original": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "authority_ref": {
+          "type": "string",
+          "pattern": "^urn:eap:ingest-grant:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "uploader_id",
+        "ingestion_job_id",
+        "runtime_job_id",
+        "metadata",
+        "admission_plan",
+        "profile_sha256",
+        "original",
+        "authority_ref"
+      ],
+      "additionalProperties": false
+    },
+    "UploadMetadata": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "declared_mime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "checksum_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 26214400
+        },
+        "source_uri": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "pattern": "^https://[^/@?#]+(?:/[^?#]*)?$"
+        }
+      },
+      "required": [
+        "title",
+        "filename",
+        "declared_mime",
+        "checksum_sha256",
+        "size_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "AdmissionPlan": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "plan_id": {
+          "enum": [
+            "txt-v1",
+            "md-v1",
+            "pdf-router-v1",
+            "docx-v1",
+            "pptx-v1"
+          ]
+        },
+        "extension": {
+          "enum": [
+            ".txt",
+            ".md",
+            ".pdf",
+            ".docx",
+            ".pptx"
+          ]
+        },
+        "declared_mime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "leaf_formats": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "txt",
+              "md",
+              "pdf_text",
+              "docx",
+              "pptx",
+              "pdf_ocr"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 26214400
+        },
+        "resource_policy_revision": {
+          "const": "knowledge-limits-v1"
+        },
+        "parser_candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "enum": [
+                  "txt",
+                  "md",
+                  "pdf_text",
+                  "docx",
+                  "pptx",
+                  "pdf_ocr"
+                ]
+              },
+              "package": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "format",
+              "package",
+              "version"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "embedding_model": {
+          "const": "intfloat/multilingual-e5-small"
+        },
+        "embedding_revision": {
+          "const": "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+        },
+        "normalization_revision": {
+          "const": "nfc-lf-v1"
+        },
+        "chunker_revision": {
+          "const": "e5-span-v1"
+        }
+      },
+      "required": [
+        "schema_version",
+        "plan_id",
+        "extension",
+        "declared_mime",
+        "leaf_formats",
+        "max_bytes",
+        "resource_policy_revision",
+        "parser_candidates",
+        "embedding_model",
+        "embedding_revision",
+        "normalization_revision",
+        "chunker_revision"
+      ],
+      "additionalProperties": false
+    },
+    "ArtifactRef": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        }
+      },
+      "required": [
+        "key",
+        "sha256",
+        "size_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "IngestionPayloadV2": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "2.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtime_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ingestion_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "uploader_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "intake": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "original_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "authority_ref": {
+          "type": "string",
+          "pattern": "^urn:eap:ingest-grant:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "runtime_job_id",
+        "ingestion_job_id",
+        "uploader_id",
+        "intake",
+        "original_sha256",
+        "profile_sha256",
+        "authority_ref"
+      ],
+      "additionalProperties": false
+    },
+    "NormalizedArtifact": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "format": {
+          "enum": [
+            "txt",
+            "md",
+            "pdf",
+            "docx",
+            "pptx"
+          ]
+        },
+        "normalization_revision": {
+          "const": "nfc-lf-v1"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000000
+        },
+        "text_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          },
+          "minItems": 1,
+          "maxItems": 50000
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "transformations": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "leading_utf8_bom_removed",
+              "newlines_to_lf",
+              "unicode_to_nfc"
+            ]
+          }
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "format",
+        "normalization_revision",
+        "text",
+        "text_sha256",
+        "blocks",
+        "processing_profile_sha256",
+        "transformations"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "enum": [
+                  "pdf",
+                  "docx",
+                  "pptx"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "blocks": {
+                "items": {
+                  "properties": {
+                    "native_locators": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "blocks": {
+                "items": {
+                  "properties": {
+                    "native_locators": {
+                      "maxItems": 0
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Block": {
+      "type": "object",
+      "properties": {
+        "block_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 49999
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "heading",
+            "list",
+            "table",
+            "code"
+          ]
+        },
+        "heading_path": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "span": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "normalized_span"
+            },
+            "artifact_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "start": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2000000
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000000
+            }
+          },
+          "required": [
+            "kind",
+            "artifact_sha256",
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        },
+        "native_locators": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/PdfLocator"
+              },
+              {
+                "$ref": "#/$defs/OfficeLocator"
+              },
+              {
+                "$ref": "#/$defs/PdfOcrLocator"
+              }
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 50000
+        },
+        "normalized_lines": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "table_rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Locator"
+          },
+          "maxItems": 50000
+        }
+      },
+      "required": [
+        "block_id",
+        "ordinal",
+        "kind",
+        "heading_path",
+        "span",
+        "native_locators"
+      ],
+      "additionalProperties": false
+    },
+    "Locator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "normalized_span"
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000000
+        }
+      },
+      "required": [
+        "kind",
+        "artifact_sha256",
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "ParseManifest": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "format": {
+          "enum": [
+            "txt",
+            "md",
+            "pdf",
+            "docx",
+            "pptx"
+          ]
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfilePin"
+        },
+        "normalized_text_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "original": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "normalized": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "native": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChunkMember"
+          },
+          "minItems": 1,
+          "maxItems": 20000
+        },
+        "chunk_membership_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "stage": {
+          "const": "parse_chunk"
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "format",
+        "profile",
+        "normalized_text_sha256",
+        "original",
+        "normalized",
+        "native",
+        "coverage",
+        "chunks",
+        "chunk_membership_sha256",
+        "stage",
+        "processing_profile_sha256"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "enum": [
+                  "pdf",
+                  "docx",
+                  "pptx"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "native": {
+                "$ref": "#/$defs/ArtifactRef"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "native": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ProfilePin": {
+      "type": "object",
+      "properties": {
+        "parser_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "parser_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "parser_config_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "image_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "normalization_revision": {
+          "const": "nfc-lf-v1"
+        },
+        "chunker_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chunker_config_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "embedding_model": {
+          "const": "intfloat/multilingual-e5-small"
+        },
+        "embedding_revision": {
+          "const": "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+        },
+        "tokenizer_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "ocr": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "engine": {
+                  "const": "tesseract"
+                },
+                "version": {
+                  "const": "5.5.5"
+                },
+                "languages": {
+                  "const": [
+                    "eng",
+                    "vie"
+                  ]
+                },
+                "eng_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "vie_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "engine",
+                "version",
+                "languages",
+                "eng_sha256",
+                "vie_sha256"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokenizer_assets": {
+          "type": "object",
+          "properties": {
+            "tokenizer.json": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "tokenizer_config.json": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "special_tokens_map.json": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "special_tokens_map.json"
+          ],
+          "additionalProperties": false
+        },
+        "dependencies": {
+          "type": "object",
+          "properties": {
+            "markdown-it-py": {
+              "const": "4.2.0"
+            },
+            "regex": {
+              "const": "2026.9.29"
+            },
+            "tokenizers": {
+              "const": "0.22.2"
+            },
+            "transformers": {
+              "const": "5.10.2"
+            }
+          },
+          "required": [
+            "markdown-it-py",
+            "regex",
+            "tokenizers",
+            "transformers"
+          ],
+          "additionalProperties": false
+        },
+        "unicode_data_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "passage_prefix": {
+          "const": "passage: "
+        },
+        "target_tokens": {
+          "const": 384
+        },
+        "overlap_tokens": {
+          "const": 48
+        },
+        "hard_cap_tokens": {
+          "const": 512
+        },
+        "max_passage_bytes": {
+          "const": 32768
+        }
+      },
+      "required": [
+        "parser_id",
+        "parser_version",
+        "parser_config_sha256",
+        "image_sha256",
+        "normalization_revision",
+        "chunker_revision",
+        "chunker_config_sha256",
+        "embedding_model",
+        "embedding_revision",
+        "tokenizer_sha256",
+        "ocr",
+        "tokenizer_assets",
+        "dependencies",
+        "unicode_data_version",
+        "passage_prefix",
+        "target_tokens",
+        "overlap_tokens",
+        "hard_cap_tokens",
+        "max_passage_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "expected_units": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "minItems": 1,
+          "maxItems": 50000
+        },
+        "covered_units": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "minItems": 0,
+          "maxItems": 50000
+        },
+        "missing_units": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "minItems": 0,
+          "maxItems": 50000
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "expected_units",
+        "covered_units",
+        "missing_units",
+        "complete"
+      ],
+      "additionalProperties": false
+    },
+    "ChunkMember": {
+      "type": "object",
+      "properties": {
+        "chunk_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 19999
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "embedding_input_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "token_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "locators": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Locator"
+              },
+              {
+                "$ref": "#/$defs/PdfLocator"
+              },
+              {
+                "$ref": "#/$defs/OfficeLocator"
+              },
+              {
+                "$ref": "#/$defs/PdfOcrLocator"
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 50001
+        }
+      },
+      "required": [
+        "chunk_id",
+        "ordinal",
+        "content_hash",
+        "embedding_input_hash",
+        "token_count",
+        "locators"
+      ],
+      "additionalProperties": false
+    },
+    "ChunkMetadata": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "embedding_input_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "heading_path": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "locators": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Locator"
+              },
+              {
+                "$ref": "#/$defs/PdfLocator"
+              },
+              {
+                "$ref": "#/$defs/OfficeLocator"
+              },
+              {
+                "$ref": "#/$defs/PdfOcrLocator"
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 50001
+        },
+        "normalized_text_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "schema_version",
+        "content_hash",
+        "embedding_input_hash",
+        "heading_path",
+        "locators",
+        "normalized_text_sha256",
+        "processing_profile_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessingError": {
+      "type": "object",
+      "properties": {
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ingestion_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtime_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "schema_version": {
+          "const": "1.0"
+        },
+        "stage": {
+          "const": "parse_chunk"
+        },
+        "error_code": {
+          "enum": [
+            "authority_denied",
+            "document_deleted",
+            "invalid_encoding",
+            "empty_document",
+            "unsupported_content",
+            "parser_limit",
+            "embedding_limit",
+            "backend_unavailable",
+            "integrity_mismatch",
+            "attempts_exhausted",
+            "outcome_unknown"
+          ]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit_ids": {
+          "type": "array",
+          "maxItems": 50000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "missing_unit_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000
+        },
+        "pdf_native": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "office_native": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "pdf_ocr_native": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "ingestion_job_id",
+        "runtime_job_id",
+        "schema_version",
+        "stage",
+        "error_code",
+        "attempt",
+        "unit_ids",
+        "missing_unit_count"
+      ],
+      "additionalProperties": false
+    },
+    "PdfFrame": {
+      "type": "object",
+      "properties": {
+        "width_points": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height_points": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "source_rotation": {
+          "enum": [
+            0,
+            90,
+            180,
+            270
+          ],
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width_points",
+        "height_points",
+        "source_rotation"
+      ],
+      "additionalProperties": false
+    },
+    "PdfBox": {
+      "type": "object",
+      "properties": {
+        "x0": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y0": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "x1": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y1": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "x0",
+        "y0",
+        "x1",
+        "y1"
+      ],
+      "additionalProperties": false
+    },
+    "PdfLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "pdf_page_span"
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "block_ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 49999
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000000
+        },
+        "text_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "frame": {
+          "$ref": "#/$defs/PdfFrame"
+        },
+        "box": {
+          "$ref": "#/$defs/PdfBox"
+        }
+      },
+      "required": [
+        "kind",
+        "artifact_sha256",
+        "page",
+        "block_ordinal",
+        "start",
+        "end",
+        "text_sha256",
+        "frame"
+      ],
+      "additionalProperties": false
+    },
+    "PdfNativeBlock": {
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 49999
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000000
+        },
+        "box": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PdfBox"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ordinal",
+        "start",
+        "end",
+        "box"
+      ],
+      "additionalProperties": false
+    },
+    "PdfNativePage": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "blank",
+            "scan",
+            "mixed",
+            "unknown",
+            "unsupported"
+          ]
+        },
+        "extraction": {
+          "enum": [
+            "extracted",
+            "failed",
+            "not_attempted"
+          ]
+        },
+        "inspected": {
+          "type": "boolean"
+        },
+        "missing_units": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000
+        },
+        "frame": {
+          "$ref": "#/$defs/PdfFrame"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PdfNativeBlock"
+          },
+          "minItems": 0,
+          "maxItems": 50000
+        }
+      },
+      "required": [
+        "number",
+        "kind",
+        "extraction",
+        "inspected",
+        "missing_units",
+        "frame",
+        "blocks"
+      ],
+      "additionalProperties": false
+    },
+    "PdfNativeRegion": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 49999
+        },
+        "page_width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20000
+        },
+        "page_height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20000
+        },
+        "left": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "top": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20000
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20000
+        },
+        "dpi": {
+          "const": 300
+        },
+        "png_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "png_base64": {
+          "type": "string",
+          "maxLength": 33554432
+        }
+      },
+      "required": [
+        "page",
+        "ordinal",
+        "page_width",
+        "page_height",
+        "left",
+        "top",
+        "width",
+        "height",
+        "dpi",
+        "png_sha256",
+        "png_base64"
+      ],
+      "additionalProperties": false
+    },
+    "PdfNativeArtifact": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "format": {
+          "const": "pdf"
+        },
+        "original_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "text_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "route": {
+          "enum": [
+            "text_covered",
+            "needs_ocr",
+            "incomplete"
+          ]
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PdfNativePage"
+          },
+          "minItems": 1,
+          "maxItems": 200
+        },
+        "required_regions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PdfNativeRegion"
+          },
+          "minItems": 0,
+          "maxItems": 50000
+        },
+        "unsupported_reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              },
+              "code": {
+                "type": "string",
+                "pattern": "^pdf_[a-z_]{1,100}$"
+              }
+            },
+            "required": [
+              "page",
+              "code"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 200
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "format",
+        "original_sha256",
+        "processing_profile_sha256",
+        "text_sha256",
+        "expected_pages",
+        "route",
+        "pages",
+        "required_regions",
+        "unsupported_reasons"
+      ],
+      "additionalProperties": false
+    },
+    "OfficeLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "office_unit_span"
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "unit_id": {
+          "type": "string",
+          "pattern": "^office:[0-9]{1,5}$"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000000
+        }
+      },
+      "required": [
+        "kind",
+        "artifact_sha256",
+        "unit_id",
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "OfficeNativeUnit": {
+      "type": "object",
+      "properties": {
+        "unit_id": {
+          "type": "string",
+          "pattern": "^office:[0-9]{1,5}$"
+        },
+        "kind": {
+          "enum": [
+            "docx_paragraph",
+            "docx_table_cell",
+            "pptx_shape",
+            "pptx_table_cell",
+            "pptx_notes",
+            "slide",
+            "unsupported"
+          ]
+        },
+        "part": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "paragraph": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "table": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "column": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row_span": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50000
+        },
+        "column_span": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50000
+        },
+        "header": {
+          "type": "boolean"
+        },
+        "slide": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slide_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "group_path": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 2000000
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "covered",
+            "blank",
+            "unsupported"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^office_[a-z_]{1,100}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "unit_id",
+        "kind",
+        "part",
+        "paragraph",
+        "table",
+        "row",
+        "column",
+        "row_span",
+        "column_span",
+        "header",
+        "slide",
+        "slide_id",
+        "shape_id",
+        "group_path",
+        "hidden",
+        "text",
+        "start",
+        "end",
+        "outcome",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "OfficeNativeArtifact": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "format": {
+          "enum": [
+            "docx",
+            "pptx"
+          ]
+        },
+        "original_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "text_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "units": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50000,
+          "items": {
+            "$ref": "#/$defs/OfficeNativeUnit"
+          }
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "format",
+        "original_sha256",
+        "processing_profile_sha256",
+        "text_sha256",
+        "units",
+        "coverage"
+      ],
+      "additionalProperties": false
+    },
+    "PdfOcrLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "pdf_ocr_span"
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "text_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "region_ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "block": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "paragraph": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "word": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "raw_tsv_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "frame": {
+          "$ref": "#/$defs/PdfFrame"
+        },
+        "box": {
+          "$ref": "#/$defs/PdfBox"
+        }
+      },
+      "required": [
+        "kind",
+        "artifact_sha256",
+        "start",
+        "end",
+        "text_sha256",
+        "page",
+        "region_ordinal",
+        "block",
+        "paragraph",
+        "line",
+        "word",
+        "raw_tsv_sha256",
+        "frame"
+      ],
+      "additionalProperties": false
+    },
+    "OcrWordObservation": {
+      "type": "object",
+      "properties": {
+        "block": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "paragraph": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "word": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        },
+        "box": {
+          "$ref": "#/$defs/PdfBox"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]{1,3}(\\.[0-9]{1,6})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "block",
+        "paragraph",
+        "line",
+        "word",
+        "text",
+        "box",
+        "confidence"
+      ],
+      "additionalProperties": false
+    },
+    "OcrRegionObservation": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "raw_tsv_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "raw_tsv_base64": {
+          "type": "string",
+          "maxLength": 44739244
+        },
+        "probe_tsv_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "probe_tsv_base64": {
+          "type": "string",
+          "maxLength": 44739244
+        },
+        "selected_image_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "language_order": {
+          "enum": [
+            "vie+eng",
+            "eng+vie",
+            "empty"
+          ]
+        },
+        "words": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OcrWordObservation"
+          },
+          "maxItems": 50000
+        }
+      },
+      "required": [
+        "page",
+        "ordinal",
+        "raw_tsv_sha256",
+        "raw_tsv_base64",
+        "probe_tsv_sha256",
+        "probe_tsv_base64",
+        "selected_image_sha256",
+        "language_order",
+        "words"
+      ],
+      "additionalProperties": false
+    },
+    "PdfOcrPiece": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "locator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PdfLocator"
+            },
+            {
+              "$ref": "#/$defs/PdfOcrLocator"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "locator"
+      ],
+      "additionalProperties": false
+    },
+    "PdfOcrNativeArtifact": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "processing_profile_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "original_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "format": {
+          "const": "pdf"
+        },
+        "pdf": {
+          "$ref": "#/$defs/PdfNativeArtifact"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "text_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "regions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OcrRegionObservation"
+          },
+          "maxItems": 50000
+        },
+        "pieces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PdfOcrPiece"
+          },
+          "maxItems": 250000
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "base_id",
+        "document_id",
+        "document_version_id",
+        "processing_profile_sha256",
+        "original_sha256",
+        "format",
+        "pdf",
+        "complete",
+        "text_sha256",
+        "regions",
+        "pieces"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -10,6 +10,15 @@ dependencies = [
     "cryptography>=44.0.0",
     "agent-runtime",
 ]
+
+[project.optional-dependencies]
+text-processing = [
+    "markdown-it-py==4.2.0",
+    "regex==2026.9.29",
+    "tokenizers==0.22.2",
+    "transformers==5.10.2",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

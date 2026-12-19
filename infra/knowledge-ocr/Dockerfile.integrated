@@ -1,0 +1,38 @@
+# KN-C5-INTEGRATION rev1.0: same engine/assets/options, remediated native closure.
+ARG PYTHON_BASE=python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM ${PYTHON_BASE} AS build
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    ca-certificates git cmake g++ make pkg-config libleptonica-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /src/tesseract
+RUN git init . && git remote add origin https://github.com/tesseract-ocr/tesseract.git && \
+    git fetch --depth 1 origin 4292f6890aa86ef64eba32090358f40f69dd6d28 && \
+    git checkout --detach 4292f6890aa86ef64eba32090358f40f69dd6d28
+RUN cmake -S . -B /build -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/opt/tesseract -DBUILD_TRAINING_TOOLS=OFF \
+    -DBUILD_TESTS=OFF -DDISABLE_CURL=ON -DDISABLE_ARCHIVE=ON \
+    -DGRAPHICS_DISABLED=ON -DOPENMP_BUILD=OFF -DDISABLED_LEGACY_ENGINE=ON && \
+    cmake --build /build --parallel 2 && cmake --install /build
+COPY eng.traineddata vie.traineddata LICENSE /opt/ocr-data/
+RUN echo '8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba  /opt/ocr-data/eng.traineddata' | sha256sum -c - && \
+    echo 'b6b49293d95d0b6dbd8780174627e82c75be957b6f4ed9862155540d6b00bb45  /opt/ocr-data/vie.traineddata' | sha256sum -c -
+COPY build_ocr_runtime.py /build_ocr_runtime.py
+RUN LD_LIBRARY_PATH=/opt/tesseract/lib python -I /build_ocr_runtime.py && \
+    LD_LIBRARY_PATH=/opt/tesseract/lib chroot /runtime /opt/tesseract/bin/tesseract --version
+
+FROM scratch AS runtime
+COPY --from=build /runtime/ /
+ENV LD_LIBRARY_PATH=/opt/tesseract/lib TESSDATA_PREFIX=/opt/ocr-data \
+    OMP_THREAD_LIMIT=1 HOME=/tmp TMPDIR=/tmp
+LABEL org.opencontainers.image.source="https://github.com/tesseract-ocr/tesseract" \
+    org.opencontainers.image.revision="4292f6890aa86ef64eba32090358f40f69dd6d28" \
+    org.opencontainers.image.version="5.5.5" eap.ocr.assets.family="tessdata_best" \
+    eap.ocr.assets.revision="e12c65a915945e4c28e237a9b52bc4a8f39a0cec" \
+    eap.ocr.languages="vie+eng" eap.ocr.scope="qualification-candidate-production-disabled"
+USER 65532:65532
+WORKDIR /tmp
+ENTRYPOINT ["/opt/tesseract/bin/tesseract"]
+CMD ["stdin", "stdout", "--tessdata-dir", "/opt/ocr-data", "--oem", "1", "--psm", "3", "-l", "vie+eng", "-c", "tessedit_create_tsv=1"]
+
+FROM runtime AS english
+LABEL eap.ocr.languages="eng+vie"
+CMD ["stdin", "stdout", "--tessdata-dir", "/opt/ocr-data", "--oem", "1", "--psm", "3", "-l", "eng+vie", "-c", "tessedit_create_tsv=1"]

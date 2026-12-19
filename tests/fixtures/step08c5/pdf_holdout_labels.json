@@ -1,0 +1,17 @@
+{
+  "revision": "c5-pdf-holdout-v1",
+  "status": "FROZEN_BEFORE_FIRST_OCR",
+  "width": 2400,
+  "height": 1600,
+  "font": "Arial",
+  "font_points": 32,
+  "dpi": 300,
+  "cases": [
+    {"id": "holdout-en", "language": "en", "text": "DELIVERY NOTE\nDate 18/12/2026\nTotal 2450.75 VND\nWeight 18 kg\nReference HOLD-2026-018", "critical": ["18/12/2026", "2450.75 VND", "18 kg", "HOLD-2026-018"]},
+    {"id": "holdout-vi", "language": "vi", "text": "PHIẾU GIAO HÀNG\nNgày 18/12/2026\nSố tiền 2450.75 VND\nKhối lượng 18 kg\nMã số HOLD-2026-018", "critical": ["18/12/2026", "2450.75 VND", "18 kg", "HOLD-2026-018"]}
+  ],
+  "strata": ["clean", "contrast", "skew", "noise"],
+  "thresholds": {"clean_cer": "1/100", "clean_wer": "3/100", "degraded_cer": "5/100", "degraded_wer": "1/10", "critical_exact": true},
+  "layout_negatives": ["ruled-table", "two-columns", "empty-required-image"],
+  "limit": "Independent synthetic labels from prior raster corpus; not business corpus or broad OCR layout certification"
+}

@@ -1,0 +1,68 @@
+{
+  "revision": "c5-raster-gold-1",
+  "status": "FROZEN_BEFORE_OCR_EXECUTION",
+  "scope": "Synthetic raster OCR qualification subset; no PDF, table or native page classification proof",
+  "scoring_revision": "nfc-lf-codepoint-whitespace-v1",
+  "font": "Arial",
+  "font_size_points": 32,
+  "dpi": 300,
+  "width": 2400,
+  "height": 1600,
+  "cases": [
+    {
+      "id": "clean-en",
+      "language": "en",
+      "stratum": "clean",
+      "text": "INVOICE\nDate 15/12/2026\nTotal 1000.50 VND\nWeight 25 kg\nReference TEST-2026-015\n",
+      "foreground": 0,
+      "rotation_degrees": 0,
+      "critical_fields": {"date": "15/12/2026", "amount": "1000.50 VND", "unit": "25 kg", "reference": "TEST-2026-015"}
+    },
+    {
+      "id": "clean-vi",
+      "language": "vi",
+      "stratum": "clean",
+      "text": "HÓA ĐƠN\nNgày 15/12/2026\nTổng tiền 1000.50 VND\nKhối lượng 25 kg\nMã số TEST-2026-015\n",
+      "foreground": 0,
+      "rotation_degrees": 0,
+      "critical_fields": {"date": "15/12/2026", "amount": "1000.50 VND", "unit": "25 kg", "reference": "TEST-2026-015"}
+    },
+    {
+      "id": "contrast-en",
+      "language": "en",
+      "stratum": "low_contrast",
+      "text": "INVOICE\nDate 15/12/2026\nTotal 1000.50 VND\nWeight 25 kg\nReference TEST-2026-015\n",
+      "foreground": 180,
+      "rotation_degrees": 0,
+      "critical_fields": {"date": "15/12/2026", "amount": "1000.50 VND", "unit": "25 kg", "reference": "TEST-2026-015"}
+    },
+    {
+      "id": "contrast-vi",
+      "language": "vi",
+      "stratum": "low_contrast",
+      "text": "HÓA ĐƠN\nNgày 15/12/2026\nTổng tiền 1000.50 VND\nKhối lượng 25 kg\nMã số TEST-2026-015\n",
+      "foreground": 180,
+      "rotation_degrees": 0,
+      "critical_fields": {"date": "15/12/2026", "amount": "1000.50 VND", "unit": "25 kg", "reference": "TEST-2026-015"}
+    },
+    {
+      "id": "skew-en",
+      "language": "en",
+      "stratum": "skew",
+      "text": "INVOICE\nDate 15/12/2026\nTotal 1000.50 VND\nWeight 25 kg\nReference TEST-2026-015\n",
+      "foreground": 0,
+      "rotation_degrees": 2,
+      "critical_fields": {"date": "15/12/2026", "amount": "1000.50 VND", "unit": "25 kg", "reference": "TEST-2026-015"}
+    },
+    {
+      "id": "skew-vi",
+      "language": "vi",
+      "stratum": "skew",
+      "text": "HÓA ĐƠN\nNgày 15/12/2026\nTổng tiền 1000.50 VND\nKhối lượng 25 kg\nMã số TEST-2026-015\n",
+      "foreground": 0,
+      "rotation_degrees": 2,
+      "critical_fields": {"date": "15/12/2026", "amount": "1000.50 VND", "unit": "25 kg", "reference": "TEST-2026-015"}
+    }
+  ],
+  "uncovered_required_families": ["noise", "multi-column", "tables", "blank", "scan-only PDF", "mixed text+image same PDF page", "crop/rotation native PDF transform"]
+}

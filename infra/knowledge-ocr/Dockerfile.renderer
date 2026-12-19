@@ -1,0 +1,5 @@
+# Verify this local tag's immutable identity against C4 handoff before build.
+FROM eap-c4-pdf:20261218-records
+COPY pdf_entry.py /opt/pdf/ocr_entry.py
+LABEL eap.pdf.ocr.profile="100-pages-grid-denial-production-disabled"
+ENTRYPOINT ["python", "-I", "/opt/pdf/ocr_entry.py"]

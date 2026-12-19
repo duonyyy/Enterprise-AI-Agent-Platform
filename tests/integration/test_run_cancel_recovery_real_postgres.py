@@ -1136,15 +1136,15 @@ def test_g6_d06_pg_dump_restore_and_app_role_rls(
             ).fetchone()[0]
             assert table_count == 63
 
-            # 2. Assert exactly 13 migrations applied in public.schema_migrations
+            # 2. Assert the current reviewed chain survives restore.
             migrations = [
                 r[0]
                 for r in conn.execute(
                     "SELECT version FROM public.schema_migrations ORDER BY version"
                 ).fetchall()
             ]
-            assert len(migrations) == 14
-            assert migrations[-1] == "0013"
+            assert len(migrations) == 15
+            assert migrations[-1] == "0015"
 
             # 3. Assert runs and jobs state restored faithfully
             assert conn.execute(
