@@ -107,7 +107,9 @@ jobs:
 
   contract-and-unit-tests:
     name: Contract & Unit Test Suite
-    runs-on: ubuntu-latest
+    # Qualified image IDs use the classic Docker config digest. Ubuntu 26.04's
+    # Docker 29 containerd store resolves loaded images by a different identity.
+    runs-on: ubuntu-24.04
     needs: [changes, static-analysis]
     if: needs.changes.outputs.python == 'true' || github.event_name == 'push'
     services:
