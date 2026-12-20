@@ -1,5 +1,13 @@
 name: Enterprise CI Pipeline
 
+permissions:
+  contents: read
+
+env:
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  RUN_LIVE_MODEL_TESTS: "0"
+
 on:
   push:
     branches: [main, master, "release/**"]
@@ -14,7 +22,7 @@ jobs:
   commitlint:
     name: Conventional Commit Gate
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,57 +41,52 @@ jobs:
 
   changes:
     name: Detect Changed Project Areas
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
-      python: ${{ steps.filter.outputs.python }}
-      web: ${{ steps.filter.outputs.web }}
-      docker: ${{ steps.filter.outputs.docker }}
+      web: ${{ steps.select.outputs.web }}
+      docker: ${{ steps.select.outputs.docker }}
+      integration: ${{ steps.select.outputs.integration }}
+      integration_tests: ${{ steps.select.outputs.integration_tests }}
+      full_required: ${{ steps.select.outputs.full_required }}
     steps:
       - uses: actions/checkout@v4
-      - id: filter
-        uses: dorny/paths-filter@v3
         with:
-          filters: |
-            python:
-              - 'apps/control-api/**'
-              - 'apps/agent-runtime/**'
-              - 'apps/jobs-worker/**'
-              - 'libs/python/**'
-              - 'contracts/**'
-              - 'database/**'
-              - 'tests/**'
-              - 'scripts/**'
-              - 'pyproject.toml'
-              - 'uv.lock'
-              - '.github/workflows/ci-python.yml'
-            web:
-              - 'apps/studio-web/**'
-              - 'packages/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'turbo.json'
-              - 'contracts/**'
-              - '.github/workflows/ci-python.yml'
-            docker:
-              - 'apps/**/Dockerfile'
-              - 'infra/**'
-              - 'database/migrations/**'
-              - 'scripts/run_migrations.py'
-              - 'scripts/validate_database_schema.py'
-              - '.dockerignore'
-              - 'pyproject.toml'
-              - 'uv.lock'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - '.github/workflows/ci-python.yml'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Select affected integration suites
+        id: select
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_EVENT: ${{ github.event_name }}
+        run: |
+          python scripts/select_ci_tests.py --base "$CI_BASE_SHA" --head "$CI_HEAD_SHA" --event "$CI_EVENT" --output artifacts/ci-selection.json --github-output "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          plan = json.loads(Path("artifacts/ci-selection.json").read_text())
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+              report.write(f"## PR test selection\nCommit: `{plan['head_sha']}`\n\n")
+              report.write(f"Integration groups: {', '.join(plan['areas']) or 'none'}\n\n")
+              report.write(f"Integration modules: {len(plan['integration_tests'])}\n\n")
+              if plan["full_required"]:
+                  report.write("Full acceptance is required before closing a major step or release. "
+                               "This PR run does not qualify recovery, parser or OCR execution.\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-selection
+          path: artifacts/ci-selection.json
+          if-no-files-found: error
+          retention-days: 7
 
   static-analysis:
     name: Python Compilation & Database Schema Validation
     needs: changes
-    if: needs.changes.outputs.python == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -99,7 +102,10 @@ jobs:
       # while that baseline is paid down in a dedicated cleanup change.
       - name: Compile Python sources
         run: |
-          uv run python -B -m compileall -q apps libs tests
+          uv run python -B -m compileall -q apps libs tests scripts
+
+      - name: Lint CI selection code
+        run: uv run ruff check scripts/select_ci_tests.py tests/contract/test_ci_test_selection.py
 
       - name: Validate static database definitions (not live RLS proof)
         run: |
@@ -107,26 +113,19 @@ jobs:
 
   contract-and-unit-tests:
     name: Contract & Unit Test Suite
-    # Qualified image IDs use the classic Docker config digest. Ubuntu 26.04's
-    # Docker 29 containerd store resolves loaded images by a different identity.
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs: [changes, static-analysis]
-    if: needs.changes.outputs.python == 'true' || github.event_name == 'push'
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 5
-
+    if: ${{ !cancelled() }}
     steps:
+      - name: Require successful selection and static checks
+        if: needs.changes.result != 'success' || needs.static-analysis.result != 'success'
+        run: |
+          echo 'Test selection or static validation failed; refusing an empty green check.'
+          exit 1
       - uses: actions/checkout@v4
 
-      # Python integration tests execute the real Studio TypeScript handlers.
+      # Agent integration tests also execute the real Studio TypeScript handlers.
       - uses: pnpm/action-setup@v4
         with:
           version: 10.18.3
@@ -166,18 +165,6 @@ jobs:
           print("Pinned Knowledge processing dependencies verified")
           PY
 
-      - name: Prepare isolated storage test images
-        run: |
-          docker pull postgres:16-alpine
-          docker pull qdrant/qdrant:v1.9.0
-          docker build -t enterprise-agent-platform-minio:2025-10-15 infra/minio
-
-      - name: Prepare pinned Knowledge test resources
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
-          uv run --all-packages --extra text-processing python scripts/prepare_knowledge_ci.py --context default
-
       - name: Run Contract & Core Tests
         env:
           # Core unit imports require settings; live SQL uses the owned Docker fixture.
@@ -191,31 +178,77 @@ jobs:
           TEST_REDIS_URL: redis://localhost:6379/15
           TEST_REDIS_E2E_URL: redis://localhost:6379/14
         run: |
-          uv run --all-packages --extra text-processing pytest tests/contract/ tests/security/ tests/unit/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-tests.xml
+          uv run --all-packages --extra text-processing pytest tests/contract/ tests/security/ tests/unit/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-quick-tests.xml
+
+      - name: Prepare isolated integration test images
+        if: needs.changes.outputs.integration == 'true'
+        run: |
+          docker pull postgres:16-alpine
+          docker run -d --name ci-integration-redis -p 6379:6379 redis:7-alpine
+          for attempt in $(seq 1 30); do
+            if docker exec ci-integration-redis redis-cli ping | grep -q PONG; then break; fi
+            sleep 1
+          done
+          docker exec ci-integration-redis redis-cli ping | grep -q PONG
+          docker build -t enterprise-agent-platform-minio:2025-10-15 infra/minio
+
+      - name: Run affected integration tests
+        if: needs.changes.outputs.integration == 'true'
+        env:
+          TEST_REDIS_URL: redis://localhost:6379/15
+          TEST_REDIS_E2E_URL: redis://localhost:6379/14
+          SELECTED_INTEGRATION_TESTS: ${{ needs.changes.outputs.integration_tests }}
+          DATABASE_URL: postgresql+psycopg://platform_app:ci-fixture-only@127.0.0.1:1/unit_imports_only
+          JWT_SECRET_KEY: ci-jwt-secret-key-at-least-32-characters-long
+          JWT_ISSUER: http://localhost:8080/realms/enterprise
+          JWT_AUDIENCE: enterprise-control-api
+          RUNTIME_JWT_SECRET: ci-runtime-jwt-secret-at-least-32-characters
+          RUNTIME_JWT_ISSUER: http://localhost:8080/realms/enterprise
+          REDIS_URL: redis://localhost:6379/0
+        run: |
+          uv run --all-packages --extra text-processing python - <<'PY'
+          import json, os, subprocess, sys
+          from scripts.select_ci_tests import INTEGRATION, PR_SUITES
+          tests = json.loads(os.environ["SELECTED_INTEGRATION_TESTS"])
+          allowed = {INTEGRATION + name for suite in PR_SUITES.values() for name in suite}
+          if not isinstance(tests, list) or not tests or any(t not in allowed for t in tests):
+              raise SystemExit("Missing or invalid integration test selection")
+          subprocess.run([sys.executable, "-m", "pytest", *tests, "-v",
+                          "--junitxml=artifacts/evidence/ci-integration-tests.xml"], check=True)
+          PY
+
+      - name: Remove owned integration Redis
+        if: always() && needs.changes.outputs.integration == 'true'
+        run: |
+          if docker container inspect ci-integration-redis >/dev/null 2>&1; then
+            docker rm -f ci-integration-redis
+          fi
 
       - name: Retain sanitized database test evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: step01-postgres-evidence
+          name: pr-postgres-evidence
           path: artifacts/evidence/step01-fixtures/
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Retain Knowledge test results
+      - name: Retain PR test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: knowledge-test-results
-          path: artifacts/evidence/ci-tests.xml
-          if-no-files-found: warn
+          name: pr-test-results
+          path: |
+            artifacts/evidence/ci-quick-tests.xml
+            artifacts/evidence/ci-integration-tests.xml
+          if-no-files-found: error
           retention-days: 7
 
   web-build:
     name: Studio Web Build
     needs: changes
-    if: needs.changes.outputs.web == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -236,8 +269,8 @@ jobs:
   docker-compose-gate:
     name: Docker Deployment Spec Gate
     needs: changes
-    if: needs.changes.outputs.docker == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    if: needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

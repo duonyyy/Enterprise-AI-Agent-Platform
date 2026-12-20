@@ -61,6 +61,88 @@ Reviewed forward migrations require an explicit update to the static migration
 inventory and relevant tests; do not edit applied migrations or refresh a
 fingerprint merely to suppress a failure.
 
+## CI cho PR và nghiệm thu đầy đủ
+
+Không chạy toàn bộ bộ nghiệm thu sau mỗi lần push. Hai workflow có mục đích riêng:
+
+| Khi chạy | Kiểm tra |
+| --- | --- |
+| Mỗi PR vào `main`/`master`, và push vào `main`/`master`/`release/**` | Compile Python, kiểm tra schema, contracts, security và unit test của các ứng dụng |
+| Thay database, auth, Agent, model, run, Knowledge hoặc worker | Chạy thêm integration test thuộc phạm vi ảnh hưởng, với PostgreSQL/Redis/MinIO thật |
+| Thay frontend hoặc cấu hình Docker/dependency tương ứng | Test/build Studio hoặc kiểm tra/build Docker images |
+| Trước khi khép bước lớn hoặc phát hành | Maintainer chạy **Full Acceptance** thủ công cho đúng commit |
+
+`.github/workflows/ci-python.yml` giữ tên check **Contract & Unit Test Suite**.
+Check này phải đạt cả bộ nhanh và integration đã chọn. Lỗi chọn test hoặc lỗi
+static check khiến check này thất bại; không biến lỗi Git diff thành "không có test".
+Không dùng `continue-on-error` để cho phép merge khi test được chọn đang lỗi.
+Các build không bị ảnh hưởng được phép `SKIPPED`. Giữ yêu cầu review và checks
+của repository; thay đổi workflow không tự thay branch protection trên GitHub.
+
+`scripts/select_ci_tests.py` dùng merge-base của PR; với push, so sánh commit
+trước/sau. Checkout đầy đủ lịch sử để tính diff. Rename được xét như xóa đường
+dẫn cũ và thêm đường dẫn mới, nên không bỏ sót mã bị chuyển khỏi một phân hệ.
+
+| Phạm vi thay đổi | Integration PR |
+| --- | --- |
+| Agent | Agent CRUD/publish/quyền và worker |
+| Model Gateway | Budget/model, Agent và worker |
+| Identity hoặc Workspace | Auth và các consumer của quyền trong Agent/model/run/Knowledge/worker |
+| Runtime LLM / Knowledge | Model/worker hoặc Knowledge/model/worker tương ứng |
+| Worker | Worker, run, Knowledge; gửi lời mời còn kiểm tra auth |
+| Migration, thư viện dùng chung, contracts, dependency Python, fixture dùng chung, CI hoặc đường dẫn chưa nhận diện | Toàn bộ nhóm integration PR |
+| Chỉ tài liệu hướng dẫn | Bộ nhanh; không khởi động integration hoặc build không liên quan |
+
+Danh mục hiện tại phân loại rõ 32 module integration cho PR và 38 module nghiệm
+thu thủ công. Các bộ parser/OCR, E5 thật, browser E2E và những bộ nghiệm thu
+chuyên biệt về phục hồi/crash/mất ACK được đánh dấu `MANUAL_TESTS` không tự chạy
+trong PR, kể cả khi mở rộng phạm vi PR. Module PR vẫn có thể giữ các ca restart,
+rollback, backup/restore hoặc outage cơ bản để kiểm tra tính bền vững và fail
+closed trong phạm vi bị sửa. **Không xóa test**: workflow đầy đủ vẫn chạy toàn bộ
+`tests/integration/` cùng các bộ khác.
+Thêm/xóa integration module phải cập nhật `PR_SUITES` hoặc `MANUAL_TESTS` và
+test phân loại; module chưa được phân loại sẽ làm CI lỗi thay vì bị bỏ qua.
+
+Xem artifact **ci-selection** hoặc phần **PR test selection** trong Summary để
+biết những gì đã được chọn. `full_required: true` là yêu cầu nghiệm thu trước
+khi khép bước lớn/phát hành, không phải bằng chứng rằng nghiệm thu đã chạy.
+CI PR xanh không thay thế kết quả **Full Acceptance**.
+
+### Chạy Full Acceptance trên GitHub
+
+1. Push commit cần nghiệm thu, lấy SHA đầy đủ bằng `git rev-parse HEAD`.
+2. Vào repository → **Actions** → **Full Acceptance** → **Run workflow**.
+3. Chọn nhánh chứa phiên bản workflow được review; nhập SHA 40 ký tự vào
+   **commit_sha**. Không nhập tên nhánh hoặc SHA viết tắt.
+4. Xem kết quả job và tải artifact **full-test-results-<SHA>**. Đối chiếu
+   `revision.json` (`tested_sha`) với SHA cần nghiệm thu; xem cả failures/errors
+   và skipped trong JUnit `ci-tests.xml`.
+5. Khi có commit mới sau nghiệm thu, chạy lại cho SHA mới trước khi khép bước.
+
+Nút **Run workflow** chỉ xuất hiện sau khi `ci-full.yml` có trên default branch.
+Trong lần đưa workflow mới vào repository, dùng kết quả kiểm thử local và CI PR
+để review thay đổi workflow; sau merge mới chạy nghiệm thu thủ công cho commit
+đã tích hợp. Không ghi nhận một lần chưa chạy là `PASS`.
+
+Workflow checkout đúng SHA yêu cầu và từ chối nếu HEAD khác SHA đó. Run name,
+Summary và artifact ghi SHA thực sự được test. GitHub có thể hiển thị revision
+của nhánh chứa workflow khác revision được checkout; dùng `tested_sha`, không
+suy từ biểu tượng xanh trên một commit khác. Workflow này không tự tạo status
+check trên commit đầu vào, không tự merge hoặc phát hành.
+
+Full Acceptance phục hồi các parser/OCR image và dữ liệu tổng hợp theo hash đã
+ghim, chạy toàn bộ Python tests, test/build Studio và build các image ứng dụng.
+Live LLM có chi phí, browser E2E và E5 thật vẫn cần môi trường/tài nguyên riêng;
+nếu chúng `SKIPPED`, ghi `NOT_RUN` cho các khả năng đó. Tên workflow "Full" không
+đồng nghĩa mọi cổng production đã được chứng minh. Không thêm secret production
+vào workflow kiểm thử để ép các ca này chạy.
+
+Kiểm tra bộ chọn test trước khi sửa mapping:
+
+```powershell
+uv run --all-packages --extra text-processing pytest tests/contract/test_ci_test_selection.py -q
+```
+
 ## Rules
 
 - Không sửa `0001_baseline.sql` sau khi môi trường đã áp dụng migration; thêm forward migration.
