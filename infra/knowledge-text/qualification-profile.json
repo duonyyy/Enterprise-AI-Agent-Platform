@@ -1,0 +1,22 @@
+{
+  "revision": "c2-fixed-text-v1",
+  "formats": ["txt", "md"],
+  "input_bytes": 5242880,
+  "codepoints": 2000000,
+  "blocks": 50000,
+  "chunks": 20000,
+  "target_tokens": 384,
+  "overlap_tokens": 48,
+  "hard_cap_tokens": 512,
+  "max_passage_bytes": 32768,
+  "wall_seconds": {"txt": 10, "md": 15},
+  "cpu_seconds": 15,
+  "memory_bytes": 536870912,
+  "temp_bytes": 16777216,
+  "output_bytes": 33554432,
+  "pids": 32,
+  "encoding": "strict-utf8-leading-bom-removed-nfc-lf",
+  "markdown": "source-preserving-no-render-no-fetch",
+  "tokenizer_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+  "production_enabled": false
+}

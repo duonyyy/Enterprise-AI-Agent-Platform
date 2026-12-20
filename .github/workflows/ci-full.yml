@@ -1,0 +1,185 @@
+name: Full Acceptance
+run-name: Full acceptance / ${{ inputs.commit_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "Full 40-character commit SHA to qualify (not a branch name)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  RUN_LIVE_MODEL_TESTS: "0"
+
+concurrency:
+  group: full-acceptance-${{ inputs.commit_sha }}
+  cancel-in-progress: false
+
+jobs:
+  full-acceptance:
+    name: Full Acceptance (selected commit)
+    # Qualified image IDs use the classic Docker config digest. Ubuntu 26.04's
+    # Docker 29 containerd store resolves loaded images by a different identity.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Bind acceptance evidence to the exact tested commit
+        env:
+          TARGET_SHA: ${{ inputs.commit_sha }}
+        run: |
+          python - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          target = os.environ["TARGET_SHA"]
+          if not re.fullmatch(r"[0-9a-f]{40}", target):
+              raise SystemExit("Enter a full lowercase 40-character commit SHA")
+          actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if actual != target:
+              raise SystemExit("Checked-out commit differs from requested commit")
+          evidence = Path("artifacts/evidence/full-acceptance")
+          evidence.mkdir(parents=True, exist_ok=True)
+          record = {"tested_sha": actual, "workflow_sha": os.environ["GITHUB_SHA"],
+                    "run_id": os.environ["GITHUB_RUN_ID"],
+                    "scope": "Full repository suite; provision-dependent tests may skip"}
+          (evidence / "revision.json").write_text(json.dumps(record, indent=2) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+              report.write(f"## Full acceptance\nTested commit: `{actual}`\n\n"
+                           "Check JUnit skips separately; paid live LLM, browser and E5 "
+                           "acceptance require their own provisioned environment.\n")
+          PY
+
+      # Python integration tests execute the real Studio TypeScript handlers.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Install locked Studio test dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked development dependencies
+        run: uv sync --all-packages --locked --group dev --extra text-processing
+
+      - name: Verify Knowledge processing dependencies
+        run: |
+          uv run --all-packages --extra text-processing python - <<'PY'
+          from importlib.metadata import version
+          from transformers import AutoTokenizer
+          import markdown_it
+          import regex
+          import tokenizers
+
+          expected = {
+              "markdown-it-py": "4.2.0",
+              "regex": "2026.9.29",
+              "tokenizers": "0.22.2",
+              "transformers": "5.10.2",
+          }
+          for package, pinned in expected.items():
+              observed = version(package)
+              assert observed == pinned, (package, observed, pinned)
+          print("Pinned Knowledge processing dependencies verified")
+          PY
+
+      - name: Prepare isolated storage test images
+        run: |
+          docker pull postgres:16-alpine
+          docker pull qdrant/qdrant:v1.9.0
+          docker build -t enterprise-agent-platform-minio:2025-10-15 infra/minio
+
+      - name: Prepare pinned Knowledge test resources
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          uv run --all-packages --extra text-processing python scripts/prepare_knowledge_ci.py --context default
+
+      - name: Validate compilation and database definitions
+        run: |
+          uv run --all-packages --extra text-processing python -B -m compileall -q apps libs tests scripts
+          uv run --all-packages --extra text-processing python -B scripts/validate_database_schema.py
+
+      - name: Run Full Repository Tests
+        env:
+          # Core unit imports require settings; live SQL uses the owned Docker fixture.
+          DATABASE_URL: postgresql+psycopg://platform_app:ci-fixture-only@127.0.0.1:1/unit_imports_only
+          JWT_SECRET_KEY: ci-jwt-secret-key-at-least-32-characters-long
+          JWT_ISSUER: http://localhost:8080/realms/enterprise
+          JWT_AUDIENCE: enterprise-control-api
+          RUNTIME_JWT_SECRET: ci-runtime-jwt-secret-at-least-32-characters
+          RUNTIME_JWT_ISSUER: http://localhost:8080/realms/enterprise
+          REDIS_URL: redis://localhost:6379/0
+          TEST_REDIS_URL: redis://localhost:6379/15
+          TEST_REDIS_E2E_URL: redis://localhost:6379/14
+        run: |
+          uv run --all-packages --extra text-processing pytest tests/contract/ tests/security/ tests/unit/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-tests.xml
+
+      - name: Retain sanitized database test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-postgres-evidence-${{ inputs.commit_sha }}
+          path: artifacts/evidence/step01-fixtures/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Retain Knowledge test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-test-results-${{ inputs.commit_sha }}
+          path: |
+            artifacts/evidence/ci-tests.xml
+            artifacts/evidence/full-acceptance/revision.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Test and build Studio Web
+        run: |
+          pnpm --filter studio-web test
+          pnpm --filter studio-web build
+
+      - name: Validate and build deployment images
+        env:
+          POSTGRES_PASSWORD: ci-owner-password
+          PLATFORM_APP_DB_PASSWORD: ci-app-password
+          JWT_SECRET_KEY: ci-jwt-secret-key-at-least-32-characters-long
+          RUNTIME_JWT_SECRET: ci-runtime-jwt-secret-at-least-32-characters
+          MINIO_ROOT_USER: ci-minio-root-user
+          MINIO_ROOT_PASSWORD: ci-minio-root-password
+          S3_ACCESS_KEY: ci-app-s3-access-key
+          S3_SECRET_KEY: ci-app-s3-secret-key-at-least-16-chars
+          E5_MODEL_SNAPSHOT: ./models
+        run: |
+          uv run --all-packages --extra text-processing python -B scripts/run_migrations.py --write-bootstrap artifacts/evidence/local-bootstrap/01-migrations.sql
+          mkdir -p models
+          docker compose -f infra/compose/docker-compose.dev.yml config --quiet
+          docker compose -f infra/compose/docker-compose.dev.yml build minio control-api agent-runtime jobs-worker

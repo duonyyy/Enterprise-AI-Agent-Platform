@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import signal
+from collections.abc import Callable
 
 from jobs_worker.invitation_consumer import InvitationOutboxConsumer
 from jobs_worker.worker import JobWorker, parse_bool_env
@@ -31,7 +32,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(
+    argv: list[str] | None = None, *, job_worker_factory: Callable[[], JobWorker] | None = None
+) -> None:
     args = _build_parser().parse_args(argv)
     invitations_enabled = parse_bool_env("INVITATIONS_ENABLED", default=False)
     run_jobs = args.mode in {"all", "jobs"}
@@ -42,7 +45,7 @@ def main(argv: list[str] | None = None) -> None:
 
     logger.info("Starting Background Jobs Worker Engine v2.0 (mode=%s)...", args.mode)
 
-    job_worker = JobWorker.from_environment() if run_jobs else None
+    job_worker = (job_worker_factory or JobWorker.from_environment)() if run_jobs else None
     if job_worker is not None:
         logger.info(
             "JobWorker initialized with ID: %s (run_consumer_enabled=%s)",
@@ -62,10 +65,12 @@ def main(argv: list[str] | None = None) -> None:
 
             async def _run_once_jobs() -> None:
                 try:
-                    job_worker.reclaim_expired_leases()
+                    await asyncio.to_thread(job_worker.reclaim_expired_leases)
                     while True:
-                        job = job_worker.lease_next_job()
+                        job = await asyncio.to_thread(job_worker.lease_next_job)
                         if job is None:
+                            if await job_worker.process_ingest_once():
+                                continue
                             break
                         await job_worker.process_job_async(job)
                 finally:

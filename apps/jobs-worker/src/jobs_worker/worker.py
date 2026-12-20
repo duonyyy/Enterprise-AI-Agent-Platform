@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import inspect
 import logging
 import os
 import re
 import uuid
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -21,13 +23,22 @@ from urllib.parse import unquote, urlparse
 from uuid import UUID
 
 from platform_common.execution import (
+    AsyncJobExecutor,
     AsyncRunExecutor,
     ExecutionCommand,
+    ExecutionDisposition,
     ExecutionDispositionType,
     LeaseIdentity,
 )
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
+
+from jobs_worker.knowledge.office_consumer import OfficeProcessingConsumer
+from jobs_worker.knowledge.pdf_consumer import PdfProcessingConsumer
+from jobs_worker.knowledge.pdf_ocr_consumer import PdfOcrProcessingConsumer
+from jobs_worker.knowledge.text_consumer import TextProcessingConsumer
+from jobs_worker.leases import LostJobLeaseError, require_current_lease
 
 logger = logging.getLogger("jobs_worker")
 
@@ -98,6 +109,12 @@ class JobRecord:
 
 
 JobHandler = Callable[[JobRecord], None]
+type IngestConsumer = (
+    TextProcessingConsumer
+    | OfficeProcessingConsumer
+    | PdfProcessingConsumer
+    | PdfOcrProcessingConsumer
+)
 
 
 class JobWorker:
@@ -119,6 +136,12 @@ class JobWorker:
         run_executor: RunExecutor | None = None,
         async_run_executor: AsyncRunExecutor | None = None,
         handlers: dict[JobType, JobHandler] | None = None,
+        async_handlers: dict[JobType, AsyncJobExecutor] | None = None,
+        extension_timeout_seconds: float = 900.0,
+        pdf_processing: PdfProcessingConsumer | None = None,
+        text_processing: TextProcessingConsumer | None = None,
+        office_processing: OfficeProcessingConsumer | None = None,
+        pdf_ocr_processing: PdfOcrProcessingConsumer | None = None,
     ) -> None:
         if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
             raise ValueError("JobWorker requires a PostgreSQL DATABASE_URL")
@@ -132,14 +155,62 @@ class JobWorker:
         self.require_execution_authority = require_execution_authority
         if lease_duration_seconds <= 0:
             raise ValueError("lease_duration_seconds must be positive")
+        if not 0 < heartbeat_interval_seconds <= lease_duration_seconds / 3:
+            raise ValueError("heartbeat_interval_seconds must be positive and <= lease/3")
+        if not 0 < extension_timeout_seconds <= 900:
+            raise ValueError("extension_timeout_seconds must be in (0, 900]")
+        self.extension_timeout_seconds = extension_timeout_seconds
         self._engine = engine or create_engine(database_url, pool_pre_ping=True)
         self._run_executor = run_executor
         self._async_run_executor = async_run_executor
         self._handlers = handlers or {}
+        self._async_handlers = async_handlers or {}
+        if pdf_processing is not None and (
+            str(pdf_processing.repository.tenant_id) != tenant_id
+            or str(pdf_processing.repository.workspace_id) != workspace_id
+        ):
+            raise ValueError("pdf_worker_scope_mismatch")
+        if text_processing is not None and (
+            str(text_processing.repository.tenant_id) != self.tenant_id
+            or str(text_processing.repository.workspace_id) != self.workspace_id
+        ):
+            raise ValueError("text_worker_scope_mismatch")
+        if office_processing is not None and (
+            str(office_processing.repository.tenant_id) != self.tenant_id
+            or str(office_processing.repository.workspace_id) != self.workspace_id
+        ):
+            raise ValueError("office_worker_scope_mismatch")
+        if pdf_ocr_processing is not None and (
+            str(pdf_ocr_processing.repository.tenant_id) != self.tenant_id
+            or str(pdf_ocr_processing.repository.workspace_id) != self.workspace_id
+        ):
+            raise ValueError("ocr_worker_scope_mismatch")
+        if pdf_processing is not None and pdf_ocr_processing is not None:
+            raise ValueError("pdf_worker_routing_ambiguous")
+        # Preserve the existing dispatch and shutdown orders explicitly. Each
+        # consumer still owns its claim/heartbeat/fence; this is not a queue owner.
+        self._ingest_dispatch: tuple[IngestConsumer, ...] = tuple(
+            consumer
+            for consumer in (text_processing, office_processing, pdf_ocr_processing, pdf_processing)
+            if consumer is not None
+        )
+        self._ingest_shutdown: tuple[IngestConsumer, ...] = tuple(
+            consumer
+            for consumer in (pdf_processing, text_processing, office_processing, pdf_ocr_processing)
+            if consumer is not None
+        )
+        self._active_extension_task: asyncio.Task[ExecutionDisposition] | None = None
         self._running = False
 
     @classmethod
-    def from_environment(cls) -> JobWorker:
+    def from_environment(
+        cls,
+        *,
+        pdf_processing: PdfProcessingConsumer | None = None,
+        text_processing: TextProcessingConsumer | None = None,
+        office_processing: OfficeProcessingConsumer | None = None,
+        pdf_ocr_processing: PdfOcrProcessingConsumer | None = None,
+    ) -> JobWorker:
         # Composition boundary: Runtime owns validation; worker imports only its public facade.
         from agent_runtime.execution_api import (
             create_receipt_worker_executor,
@@ -149,6 +220,28 @@ class JobWorker:
 
         configuration = get_worker_configuration()
         run_consumer_enabled = parse_bool_env("RUN_WORKER_EXECUTION_ENABLED", default=False)
+        pdf_enabled = parse_bool_env("KNOWLEDGE_PDF_TEXT_PROCESSING_ENABLED", default=False)
+        if pdf_enabled and pdf_processing is None:
+            raise RuntimeError("PDF processing requires trusted execution-host resources")
+        if not pdf_enabled:
+            pdf_processing = None
+        ocr_enabled = parse_bool_env("KNOWLEDGE_PDF_OCR_PROCESSING_ENABLED", default=False)
+        if ocr_enabled and pdf_enabled:
+            raise RuntimeError("PDF text and OCR admission must select one trusted profile")
+        if ocr_enabled and pdf_ocr_processing is None:
+            raise RuntimeError("OCR processing requires trusted execution-host resources")
+        if not ocr_enabled:
+            pdf_ocr_processing = None
+        text_enabled = parse_bool_env("KNOWLEDGE_TEXT_PROCESSING_ENABLED", default=False)
+        if text_enabled and text_processing is None:
+            raise RuntimeError("Text processing requires trusted execution-host resources")
+        if not text_enabled:
+            text_processing = None
+        office_enabled = parse_bool_env("KNOWLEDGE_OFFICE_PROCESSING_ENABLED", default=False)
+        if office_enabled and office_processing is None:
+            raise RuntimeError("Office processing requires trusted execution-host resources")
+        if not office_enabled:
+            office_processing = None
         async_executor: AsyncRunExecutor | None = None
 
         if run_consumer_enabled:
@@ -167,6 +260,10 @@ class JobWorker:
             workspace_concurrency_cap=configuration.workspace_concurrency_cap,
             async_run_executor=async_executor,
             require_execution_authority=True,
+            pdf_processing=pdf_processing,
+            text_processing=text_processing,
+            office_processing=office_processing,
+            pdf_ocr_processing=pdf_ocr_processing,
         )
 
     @property
@@ -180,9 +277,16 @@ class JobWorker:
         if self.has_run_executor:
             # DEC-07: RESUME does NOT claim automatically when executor is present
             types.append(JobType.RUN.value)
-        for ext_type in (JobType.INGEST, JobType.RECONCILE):
-            if ext_type in self._handlers:
-                types.append(ext_type.value)
+        # No reviewed non-run authority issuer/verifier exists yet. A registered
+        # callable or a non-NULL payload reference must never enable ingestion.
+        # Legacy synchronous handlers also cannot supply cancellation semantics.
+        reconcile = self._async_handlers.get(JobType.RECONCILE)
+        if (
+            not self.require_execution_authority
+            and reconcile is not None
+            and inspect.iscoroutinefunction(getattr(reconcile, "execute", None))
+        ):
+            types.append(JobType.RECONCILE.value)
         return tuple(types)
 
     @staticmethod
@@ -227,6 +331,8 @@ class JobWorker:
         return bucket, parsed.path.lstrip("/"), sha_part, int(size_part)
 
     def _set_scope(self, connection: Any) -> None:
+        connection.execute(text("SET LOCAL statement_timeout = '2s'"))
+        connection.execute(text("SET LOCAL lock_timeout = '1s'"))
         connection.execute(
             text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
             {"tenant_id": self.tenant_id},
@@ -306,10 +412,11 @@ class JobWorker:
                           AND j.status = 'queued'
                           AND j.job_type = ANY(:claimable_types)
                           AND j.available_at <= clock_timestamp()
-                          AND j.attempt < :max_attempts
+                          AND j.attempt < LEAST(j.max_attempts, :max_attempts)
                           AND (
                               NOT :require_authority OR j.job_type <> 'run'
                               OR (r.execution_authority_ciphertext IS NOT NULL
+                                  AND r.authority_expires_at > clock_timestamp()
                                   AND r.input_ref IS NOT NULL AND j.payload_ref = r.input_ref)
                           )
                           AND (
@@ -355,32 +462,48 @@ class JobWorker:
 
     def extend_lease(self, job: JobRecord) -> bool:
         """Heartbeat extension. Valid only if lease is currently active and held by this worker."""
-        if not job.lease_token:
+        if job.job_type is JobType.INGEST or not self._matches_worker(job):
             return False
-        with self._engine.begin() as connection:
-            self._set_scope(connection)
-            res = connection.execute(
-                text("""
-                    UPDATE runtime.jobs
-                    SET leased_until = clock_timestamp() + make_interval(secs => :lease_seconds)
-                    WHERE tenant_id = CAST(:tenant_id AS uuid)
-                      AND workspace_id = CAST(:workspace_id AS uuid)
-                      AND id = CAST(:job_id AS uuid)
-                      AND status = 'leased'
-                      AND leased_by = :worker_id
-                      AND lease_token = CAST(:lease_token AS uuid)
-                      AND leased_until > clock_timestamp()
-                """),
-                {
-                    "tenant_id": self.tenant_id,
-                    "workspace_id": self.workspace_id,
-                    "job_id": job.id,
-                    "worker_id": self.worker_id,
-                    "lease_token": job.lease_token,
-                    "lease_seconds": self.lease_duration_seconds,
-                },
-            )
-            return bool(res.rowcount == 1)
+        try:
+            with self._engine.begin() as connection:
+                self._set_scope(connection)
+                require_current_lease(connection, job.to_lease_identity())
+                result = connection.execute(
+                    text("""UPDATE runtime.jobs
+                        SET leased_until=clock_timestamp()+make_interval(secs => :seconds)
+                        WHERE tenant_id=CAST(:tenant AS uuid)
+                          AND workspace_id=CAST(:workspace AS uuid) AND id=CAST(:job AS uuid)
+                          AND status='leased' AND leased_by=:worker
+                          AND lease_token=CAST(:token AS uuid) AND attempt=:attempt
+                          AND leased_until > clock_timestamp()"""),
+                    {
+                        "tenant": self.tenant_id,
+                        "workspace": self.workspace_id,
+                        "job": job.id,
+                        "seconds": self.lease_duration_seconds,
+                        "worker": self.worker_id,
+                        "token": job.lease_token,
+                        "attempt": job.attempt,
+                    },
+                )
+                return bool(result.rowcount == 1)
+        except LostJobLeaseError:
+            return False
+
+    def _matches_worker(self, job: JobRecord) -> bool:
+        return (
+            (job.tenant_id, job.workspace_id, job.leased_by)
+            == (self.tenant_id, self.workspace_id, self.worker_id)
+            and job.status == JobStatus.LEASED
+            and job.attempt > 0
+            and job.lease_token is not None
+        )
+
+    def _require_worker(self, job: JobRecord) -> None:
+        if job.job_type is JobType.INGEST:
+            raise JobExecutionError("Knowledge processing owner required")
+        if not self._matches_worker(job):
+            raise JobExecutionError("Job scope or claim identity mismatch")
 
     def reclaim_expired_leases(self) -> int:
         """Return expired leases to the queue or dead-letter them at their attempt limit."""
@@ -402,20 +525,20 @@ class JobWorker:
             result = connection.execute(
                 text("""
                     UPDATE runtime.jobs
-                    SET status = CASE WHEN attempt >= :max_attempts THEN 'dead' ELSE 'queued' END,
-                        closed_reason = CASE WHEN attempt >= :max_attempts THEN 'attempts_exhausted' ELSE NULL END,
+                    SET status = CASE WHEN attempt >= LEAST(max_attempts, :max_attempts) THEN 'dead' ELSE 'queued' END,
+                        closed_reason = CASE WHEN attempt >= LEAST(max_attempts, :max_attempts) THEN 'attempts_exhausted' ELSE NULL END,
                         leased_by = NULL,
                         lease_token = NULL,
                         leased_until = NULL,
                         available_at = CASE
-                            WHEN attempt >= :max_attempts THEN available_at
+                            WHEN attempt >= LEAST(max_attempts, :max_attempts) THEN available_at
                             ELSE clock_timestamp() + make_interval(secs => LEAST(POWER(2, attempt)::integer, 60))
                         END
                     WHERE tenant_id = CAST(:tenant_id AS uuid)
                       AND workspace_id = CAST(:workspace_id AS uuid)
-                      AND job_type <> 'run'
+                      AND job_type = 'reconcile' AND run_id IS NULL
                       AND status = 'leased'
-                      AND leased_until < clock_timestamp()
+                      AND leased_until <= clock_timestamp()
                 """),
                 {
                     "tenant_id": self.tenant_id,
@@ -425,28 +548,8 @@ class JobWorker:
             )
             count = int(result.rowcount or 0)
 
-            # Reclaim also transitions associated runs if attempts exhausted
-            connection.execute(
-                text("""
-                    UPDATE runtime.runs
-                    SET status = 'failed',
-                        error_code = 'attempts_exhausted',
-                        finished_at = clock_timestamp()
-                    WHERE tenant_id = CAST(:tenant_id AS uuid)
-                      AND workspace_id = CAST(:workspace_id AS uuid)
-                      AND id IN (
-                          SELECT run_id FROM runtime.jobs
-                          WHERE tenant_id = CAST(:tenant_id AS uuid)
-                            AND workspace_id = CAST(:workspace_id AS uuid)
-                            AND job_type <> 'run'
-                            AND status = 'dead'
-                            AND closed_reason = 'attempts_exhausted'
-                            AND run_id IS NOT NULL
-                      )
-                      AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out')
-                """),
-                {"tenant_id": self.tenant_id, "workspace_id": self.workspace_id},
-            )
+            # Runtime owns all run transitions. Ingest/RESUME recovery requires
+            # its approved state owner; this generic sweep cannot supply one.
             return count + run_count
 
     def _set_run_status(self, job: JobRecord, status: str, *, terminal: bool = False) -> None:
@@ -477,44 +580,53 @@ class JobWorker:
             if result.rowcount != 1:
                 raise JobExecutionError("Run is not available for the requested state transition")
 
-    def _handle_extension(self, job: JobRecord) -> None:
-        handler = self._handlers.get(job.job_type)
-        if handler is None:
-            raise JobExecutionError(f"No real handler is configured for {job.job_type.value}")
-        handler(job)
-
     def _complete(self, job: JobRecord) -> None:
         """Extension job complete path."""
+        self._require_worker(job)
         with self._engine.begin() as connection:
             self._set_scope(connection)
+            require_current_lease(connection, job.to_lease_identity())
             result = connection.execute(
                 text("""
                     UPDATE runtime.jobs
-                    SET status = 'done', leased_until = NULL, lease_token = NULL
+                    SET status = 'done', leased_by = NULL, leased_until = NULL, lease_token = NULL
                     WHERE id = CAST(:job_id AS uuid)
                       AND tenant_id = CAST(:tenant_id AS uuid)
                       AND workspace_id = CAST(:workspace_id AS uuid)
                       AND status = 'leased' AND leased_by = :worker_id
+                      AND lease_token = CAST(:token AS uuid) AND attempt = :attempt
+                      AND leased_until > clock_timestamp()
                 """),
                 {
                     "job_id": job.id,
                     "tenant_id": self.tenant_id,
                     "workspace_id": self.workspace_id,
                     "worker_id": self.worker_id,
+                    "token": job.lease_token,
+                    "attempt": job.attempt,
                 },
             )
             if result.rowcount != 1:
                 raise JobExecutionError("Lost job lease before completion")
 
-    def _fail(self, job: JobRecord, error: Exception) -> None:
+    def _fail(self, job: JobRecord, error: Exception, *, retry: bool = True) -> None:
         """Extension job fail path."""
-        next_status = "dead" if job.attempt >= job.max_attempts else "queued"
+        self._require_worker(job)
+        if job.run_id is not None:
+            raise JobExecutionError("Runtime owns run failure transitions")
+        next_status = (
+            "dead"
+            if not retry or job.attempt >= min(job.max_attempts, self.max_attempts)
+            else "queued"
+        )
         with self._engine.begin() as connection:
             self._set_scope(connection)
+            require_current_lease(connection, job.to_lease_identity())
             result = connection.execute(
                 text("""
                     UPDATE runtime.jobs
                     SET status = :status,
+                        closed_reason = CASE WHEN :status='dead' THEN :reason ELSE NULL END,
                         leased_by = NULL,
                         lease_token = NULL,
                         leased_until = NULL,
@@ -525,20 +637,22 @@ class JobWorker:
                       AND tenant_id = CAST(:tenant_id AS uuid)
                       AND workspace_id = CAST(:workspace_id AS uuid)
                       AND status = 'leased' AND leased_by = :worker_id
+                      AND lease_token = CAST(:token AS uuid) AND attempt = :attempt
+                      AND leased_until > clock_timestamp()
                 """),
                 {
                     "status": next_status,
+                    "reason": "attempts_exhausted" if retry else "outcome_unknown",
                     "attempt": job.attempt,
                     "job_id": job.id,
                     "tenant_id": self.tenant_id,
                     "workspace_id": self.workspace_id,
                     "worker_id": self.worker_id,
+                    "token": job.lease_token,
                 },
             )
             if result.rowcount != 1:
                 raise JobExecutionError("Lost job lease before failure transition") from error
-        if job.run_id and next_status == "dead":
-            self._set_run_status(job, "failed", terminal=True)
 
     async def process_job_async(self, job: JobRecord) -> bool:
         """Pure async execution path with dedicated heartbeat loop task."""
@@ -682,15 +796,93 @@ class JobWorker:
                 return True
             raise JobExecutionError("No resume executor configured")
 
-        # Extension jobs (ingest, reconcile)
-        try:
-            self._handle_extension(job)
-            self._complete(job)
-            return True
-        except Exception as exc:
-            logger.exception("Extension job %s failed", job.id)
-            self._fail(job, exc)
+        return await self._process_extension(job)
+
+    async def _process_extension(self, job: JobRecord) -> bool:
+        """Supervise cooperative extensions; an exception never implies safe retry.
+
+        No ingest issuer/verifier is approved. Even direct dispatch must deny it.
+        This boundary is exercised with benign RECONCILE adapters in tests only.
+        """
+        handler = self._async_handlers.get(job.job_type)
+        if (
+            job.job_type != JobType.RECONCILE
+            or job.run_id is not None
+            or self.require_execution_authority
+            or handler is None
+            or not inspect.iscoroutinefunction(getattr(handler, "execute", None))
+        ):
             return False
+        self._require_worker(job)
+        if not await asyncio.to_thread(self.extend_lease, job):
+            return False
+        command = ExecutionCommand(job.to_lease_identity(), job.payload_ref or "")
+        task = asyncio.create_task(handler.execute(command))
+        self._active_extension_task = task
+        lease_lost = asyncio.Event()
+
+        async def heartbeat() -> None:
+            while True:
+                await asyncio.sleep(self.heartbeat_interval_seconds)
+                try:
+                    valid = await asyncio.to_thread(self.extend_lease, job)
+                except (SQLAlchemyError, OSError, RuntimeError):
+                    valid = False
+                if not valid:
+                    lease_lost.set()
+                    task.cancel()
+                    return
+
+        heartbeat_task = asyncio.create_task(heartbeat())
+        try:
+            try:
+                async with asyncio.timeout(self.extension_timeout_seconds):
+                    disposition = await task
+            except asyncio.CancelledError:
+                if lease_lost.is_set():
+                    return False
+                raise
+            except (RuntimeError, ValueError, OSError, SQLAlchemyError) as exc:
+                # Untrusted handler exceptions can contain document content. Only
+                # type/IDs reach logs; unknown effects must not be blind-retried.
+                logger.warning(
+                    "Extension execution failed",
+                    extra={
+                        "job_id": job.id,
+                        "tenant_id": self.tenant_id,
+                        "workspace_id": self.workspace_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                await asyncio.to_thread(
+                    self._fail, job, JobExecutionError("Unknown outcome"), retry=False
+                )
+                return False
+            if disposition is None or disposition.lease_identity != command.lease_identity:
+                await asyncio.to_thread(
+                    self._fail, job, JobExecutionError("Invalid disposition"), retry=False
+                )
+                raise JobExecutionError("Extension requires an exact fenced disposition")
+            if disposition.disposition == ExecutionDispositionType.COMPLETED:
+                await asyncio.to_thread(self._complete, job)
+                return True
+            if disposition.disposition == ExecutionDispositionType.RETRY_SCHEDULED:
+                await asyncio.to_thread(self._fail, job, JobExecutionError("Safe retry"))
+            elif disposition.disposition in (
+                ExecutionDispositionType.BLOCKED_UNKNOWN,
+                ExecutionDispositionType.DENIED,
+            ):
+                await asyncio.to_thread(
+                    self._fail, job, JobExecutionError("Unsuccessful disposition"), retry=False
+                )
+            return False
+        except LostJobLeaseError:
+            return False
+        finally:
+            heartbeat_task.cancel()
+            task.cancel()
+            await asyncio.gather(heartbeat_task, task, return_exceptions=True)
+            self._active_extension_task = None
 
     def process_job(self, job: JobRecord) -> bool:
         """Synchronous wrapper for process_job_async."""
@@ -712,6 +904,8 @@ class JobWorker:
             while self._running:
                 job = await asyncio.to_thread(self.lease_next_job)
                 if job is None:
+                    if await self.process_ingest_once():
+                        continue
                     await asyncio.to_thread(self.reclaim_expired_leases)
                     try:
                         await asyncio.sleep(poll_interval_seconds)
@@ -726,13 +920,31 @@ class JobWorker:
 
     def stop(self) -> None:
         self._running = False
+        for consumer in self._ingest_shutdown:
+            consumer.stop()
+        if self._active_extension_task is not None:
+            self._active_extension_task.cancel()
+
+    async def process_ingest_once(self) -> bool:
+        """Processing owner handles its own claim, heartbeat and C→D disposition.
+
+        Never put INGEST in generic lease/complete/fail paths. Missing injected
+        backend does not claim jobs or consume attempts, even with a handler.
+        """
+        for consumer in self._ingest_dispatch:
+            if await consumer.run_once(self.worker_id):
+                return True
+        return False
 
     async def aclose(self) -> None:
         """Close pools on the same event loop after active execution has drained."""
-        try:
+        async with AsyncExitStack() as cleanup:
+            # LIFO callbacks retain PDF -> text -> Office -> OCR -> engine,
+            # including when runtime close, a consumer or cancellation raises.
+            cleanup.callback(self._engine.dispose)
+            for consumer in reversed(self._ingest_shutdown):
+                cleanup.push_async_callback(consumer.aclose)
             if self._async_run_executor is not None:
                 from agent_runtime.execution_api import close_execution_resources
 
                 await close_execution_resources()
-        finally:
-            self._engine.dispose()

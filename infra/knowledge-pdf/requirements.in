@@ -1,0 +1,4 @@
+# Approved Docling candidate; deliberately no models, OCR or conversion plugins.
+docling-slim[convert-core,format-pdf-pypdfium2]==2.155.0
+docling-core==2.108.0
+pypdf==6.21.4

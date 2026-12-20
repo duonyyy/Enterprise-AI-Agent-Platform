@@ -1,0 +1,9 @@
+"""Minimal API surface used from tokenizers==0.22.2 (package has no py.typed)."""
+
+class Encoding:
+    ids: list[int]
+
+class Tokenizer:
+    def no_truncation(self) -> None: ...
+    def no_padding(self) -> None: ...
+    def encode(self, sequence: str, *, add_special_tokens: bool = True) -> Encoding: ...

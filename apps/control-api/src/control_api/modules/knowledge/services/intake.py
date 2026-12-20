@@ -3,6 +3,7 @@
 import hashlib
 from uuid import UUID
 
+from agent_contracts.knowledge_processing import validate_processing
 from control_api.modules.knowledge.dto.validation import (
     canonical,
     inspect_bytes,
@@ -112,11 +113,20 @@ class IntakeService:
                 intake={"key": intake_key, "sha256": intake_hash, "size_bytes": len(intake)},
                 original_sha256=metadata["checksum_sha256"],
             )
-            validate("IngestionPayload", payload)
+            if payload["schema_version"] == "2.0":
+                validate_processing("IngestionPayloadV2", payload)
+            else:
+                validate("IngestionPayload", payload)
             payload_bytes = canonical(payload)
             payload_hash = hashlib.sha256(payload_bytes).hexdigest()
             payload_key = prefix + "/job/" + payload_hash + ".json"
             await self.objects.put(payload_key, payload_bytes, "application/json")
+            if payload["schema_version"] == "2.0":
+                # Confirm the full v2 set before issuing authority. Keep the
+                # existing flag-off/v1 I/O path unchanged.
+                await self.objects.get(r.original_key, str(metadata["checksum_sha256"]), len(data))
+                await self.objects.get(intake_key, intake_hash, len(intake))
+                await self.objects.get(payload_key, payload_hash, len(payload_bytes))
         except (RunDataStorageUnavailableError, RunDataNotFoundError) as exc:
             await self.repository.mark_problem(actor, r, "backend_unavailable", True)
             raise KnowledgeError("backend_unavailable", 503) from exc

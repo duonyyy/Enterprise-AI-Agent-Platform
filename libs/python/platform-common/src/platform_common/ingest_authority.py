@@ -1,0 +1,170 @@
+"""Session-bound non-run authority (KN-C2-DELTA A); IDs are selectors only.
+
+No application imports, default keys, credential fallback or session renewal.
+The caller supplies SQL-derived AAD and a scoped server-provisioned key resolver.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from typing import Protocol, cast
+from uuid import UUID
+
+from agent_contracts.knowledge_intake import canonical_intake
+from agent_contracts.knowledge_processing import (
+    ProcessingContractError,
+    parse_processing,
+    validate_grant_claims,
+    validate_processing,
+)
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pydantic import JsonValue
+
+from platform_common.runtime_keys import RuntimeKeyResolverPort
+
+
+class IngestAuthorityDenied(RuntimeError):
+    """Safe reason only; never attach plaintext, ciphertext or session details."""
+
+
+class SessionAuthorityUnavailable(RuntimeError):
+    """Authoritative store unavailable; never reinterpret as permission."""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionBinding:
+    session_id: str = field(repr=False)
+    user_id: UUID
+    issuer: str
+    subject: str = field(repr=False)
+    rotation_version: int
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.user_id, UUID)
+            or type(self.rotation_version) is not int
+            or self.rotation_version < 1
+            or any(
+                not 1 <= len(value) <= 256 for value in (self.session_id, self.issuer, self.subject)
+            )
+        ):
+            raise IngestAuthorityDenied("session_binding_invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class SessionEvidence:
+    binding: SessionBinding
+    idle_expires_at: datetime
+    absolute_expires_at: datetime
+    observed_at: float
+
+    def require_fresh(self) -> None:
+        if not 0 <= monotonic() - self.observed_at <= 2 or any(
+            value.tzinfo is None or value.utcoffset() is None
+            for value in (self.idle_expires_at, self.absolute_expires_at)
+        ):
+            raise IngestAuthorityDenied("session_evidence_stale")
+
+
+class SessionAuthorityPort(Protocol):
+    async def verify(self, binding: SessionBinding) -> SessionEvidence: ...
+
+
+@dataclass(frozen=True, slots=True)
+class IngestEnvelope:
+    ciphertext: bytes = field(repr=False)
+    key_id: str
+    issued_at: datetime
+    expires_at: datetime
+
+
+class IngestGrantCipher:
+    def __init__(self, keys: RuntimeKeyResolverPort) -> None:
+        self._keys = keys
+
+    def _key(self, aad: dict[str, JsonValue]) -> bytes:
+        try:
+            key = self._keys.resolve(
+                service="knowledge-processing",
+                tenant_id=UUID(str(aad["tenant_id"])),
+                workspace_id=UUID(str(aad["workspace_id"])),
+                purpose="knowledge_parse_chunk",
+                key_id=str(aad["key_id"]),
+            )
+        except LookupError:
+            raise SessionAuthorityUnavailable("ingest_key_unavailable") from None
+        if len(key) != 32:
+            raise SessionAuthorityUnavailable("ingest_key_invalid")
+        return key
+
+    def issue(
+        self, aad: dict[str, JsonValue], parent: SessionEvidence, *, now: datetime
+    ) -> IngestEnvelope:
+        validate_processing("IngestGrantAAD", aad)
+        parent.require_fresh()
+        if str(parent.binding.user_id) != aad["user_id"]:
+            raise IngestAuthorityDenied("ingest_parent_mismatch")
+        expiry = min(
+            now + timedelta(seconds=900), parent.idle_expires_at, parent.absolute_expires_at
+        )
+        claims: dict[str, JsonValue] = {
+            **aad,
+            "issuer": parent.binding.issuer,
+            "subject": parent.binding.subject,
+            "parent_session_id": parent.binding.session_id,
+            "parent_rotation_version": parent.binding.rotation_version,
+            "allowed_actions": ["parse_chunk"],
+            "granted_at": now.isoformat(),
+            "authority_expires_at": expiry.isoformat(),
+        }
+        try:
+            validate_grant_claims(claims, aad, now=now)
+        except ProcessingContractError:
+            raise IngestAuthorityDenied("ingest_grant_issue_denied") from None
+        nonce = os.urandom(12)
+        encrypted = nonce + AESGCM(self._key(aad)).encrypt(
+            nonce, canonical_intake(claims), canonical_intake(aad)
+        )
+        if len(encrypted) > 16384:
+            raise IngestAuthorityDenied("ingest_grant_limit")
+        return IngestEnvelope(encrypted, str(aad["key_id"]), now, expiry)
+
+    def open(
+        self, envelope: IngestEnvelope, aad: dict[str, JsonValue], *, now: datetime
+    ) -> dict[str, JsonValue]:
+        try:
+            validate_processing("IngestGrantAAD", aad)
+            if envelope.key_id != aad["key_id"] or not 28 <= len(envelope.ciphertext) <= 16384:
+                raise IngestAuthorityDenied("ingest_grant_invalid")
+            raw = AESGCM(self._key(aad)).decrypt(
+                envelope.ciphertext[:12], envelope.ciphertext[12:], canonical_intake(aad)
+            )
+            claims = parse_processing("IngestGrant", raw, limit_bytes=16356)
+            validate_grant_claims(claims, aad, now=now)
+            if (
+                datetime.fromisoformat(str(claims["granted_at"])) != envelope.issued_at
+                or datetime.fromisoformat(str(claims["authority_expires_at"]))
+                != envelope.expires_at
+            ):
+                raise IngestAuthorityDenied("ingest_grant_invalid")
+            return claims
+        except (InvalidTag, ProcessingContractError, ValueError):
+            raise IngestAuthorityDenied("ingest_grant_invalid") from None
+
+
+def grant_parent(claims: dict[str, JsonValue]) -> SessionBinding:
+    return SessionBinding(
+        str(claims["parent_session_id"]),
+        UUID(str(claims["user_id"])),
+        str(claims["issuer"]),
+        str(claims["subject"]),
+        cast(int, claims["parent_rotation_version"]),
+    )
+
+
+def utc_epoch(value: int) -> datetime:
+    return datetime.fromtimestamp(value, UTC)

@@ -24,6 +24,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from platform_common.ingest_authority import (
+    IngestAuthorityDenied,
+    SessionAuthorityUnavailable,
+    SessionBinding,
+)
 from pydantic import JsonValue
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.requests import ClientDisconnect
@@ -46,6 +51,10 @@ class KnowledgeRoute(APIRoute):
                 return result
             except KnowledgeError as exc:
                 code, status = exc.code, exc.status
+            except IngestAuthorityDenied:
+                code, status = "authority_denied", 403
+            except SessionAuthorityUnavailable:
+                code, status = "backend_unavailable", 503
             except HTTPException as exc:
                 status = exc.status_code
                 code = {
@@ -101,7 +110,19 @@ _uploads = asyncio.Semaphore(settings.knowledge_upload_concurrency)
 
 def actor(ctx: SessionWorkspaceContext) -> Actor:
     p = ctx.principal
-    return Actor(UUID(p.tenant_id), UUID(p.workspace_id), UUID(p.user_id))
+    session = ctx.session_user.session_data
+    binding = (
+        None
+        if session is None
+        else SessionBinding(
+            session.session_id,
+            UUID(p.user_id),
+            session.issuer,
+            session.subject,
+            session.rotation_version,
+        )
+    )
+    return Actor(UUID(p.tenant_id), UUID(p.workspace_id), UUID(p.user_id), binding)
 
 
 async def bounded_body(request: Request, maximum: int) -> bytes:

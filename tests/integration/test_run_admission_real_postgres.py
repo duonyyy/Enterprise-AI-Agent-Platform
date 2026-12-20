@@ -511,7 +511,10 @@ def owned_redis_cluster() -> Generator[dict[str, Any], None, None]:
     finally:
         if "container_id" in resource:
             verify_owned(resource)
-            docker("rm", "--force", resource["container_id"])
+            # Redis images declare an anonymous /data volume. Remove only
+            # anonymous volumes attached to this verified owned container;
+            # Docker preserves any named/shared volume with this option.
+            docker("rm", "--force", "--volumes", resource["container_id"])
 
 
 @pytest.fixture(scope="module")

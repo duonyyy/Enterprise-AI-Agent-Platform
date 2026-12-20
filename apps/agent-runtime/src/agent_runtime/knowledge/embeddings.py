@@ -6,14 +6,26 @@ import math
 from collections.abc import Sequence
 from pathlib import Path
 from threading import RLock
-from typing import Final
 
-EMBEDDING_MODEL: Final = "intfloat/multilingual-e5-small"
-EMBEDDING_REVISION: Final = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
-EMBEDDING_DIMENSIONS = 384
-MAX_EMBEDDING_TOKENS = 512
-MAX_EMBEDDING_BATCH = 32
-MAX_TEXT_BYTES = 32_768
+from platform_common.e5_identity import (
+    EMBEDDING_DIMENSIONS,
+    EMBEDDING_MODEL,
+    EMBEDDING_REVISION,
+    MAX_EMBEDDING_BATCH,
+    MAX_EMBEDDING_TOKENS,
+    MAX_TEXT_BYTES,
+)
+
+__all__ = [
+    "EMBEDDING_DIMENSIONS",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_REVISION",
+    "MAX_EMBEDDING_BATCH",
+    "MAX_EMBEDDING_TOKENS",
+    "MAX_TEXT_BYTES",
+    "E5EmbeddingModel",
+    "EmbeddingUnavailable",
+]
 
 
 class EmbeddingUnavailable(RuntimeError):

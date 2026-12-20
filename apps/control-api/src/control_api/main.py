@@ -7,6 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from control_api.core.database import engine
 from control_api.core.errors import RepositoryUnavailableError
@@ -15,9 +16,9 @@ from control_api.modules.agents.api.router import router as agents_router
 from control_api.modules.approvals.router import router as approvals_router
 from control_api.modules.identity.api.router import router as identity_router
 from control_api.modules.identity.models.errors import SessionExpiredError
+from control_api.modules.knowledge.api.router import router as knowledge_router
 from control_api.modules.mcp.api.router import router as mcp_router
 from control_api.modules.models.api.router import router as models_router
-from control_api.modules.knowledge.api.router import router as knowledge_router
 from control_api.modules.skills.api.router import router as skills_router
 from control_api.modules.workspaces.api.invitation_accept_router import (
     router as invitation_accept_router,
@@ -41,6 +42,63 @@ def health_live():
 async def health_ready(response: Response):
     start = time.perf_counter()
     try:
+        if (
+            settings.knowledge_text_processing_enabled
+            or settings.knowledge_pdf_text_processing_enabled
+            or settings.knowledge_office_processing_enabled
+            or settings.knowledge_pdf_ocr_processing_enabled
+        ):
+            from control_api.modules.knowledge.models.processing import ProcessingAdmission
+
+            text_config = getattr(app.state, "knowledge_processing_admission", None)
+            pdf_config = getattr(app.state, "knowledge_pdf_processing_admission", None)
+            office_config = getattr(app.state, "knowledge_office_processing_admission", None)
+            ocr_config = getattr(app.state, "knowledge_pdf_ocr_processing_admission", None)
+            if (
+                (
+                    settings.knowledge_text_processing_enabled
+                    and not isinstance(text_config, ProcessingAdmission)
+                )
+                or (
+                    settings.knowledge_pdf_text_processing_enabled
+                    and (
+                        not isinstance(pdf_config, ProcessingAdmission)
+                        or pdf_config.extensions != (".pdf",)
+                        or pdf_config.is_pdf_ocr
+                    )
+                )
+                or (
+                    settings.knowledge_office_processing_enabled
+                    and (
+                        not isinstance(office_config, ProcessingAdmission)
+                        or office_config.extensions != (".docx", ".pptx")
+                    )
+                )
+                or (
+                    settings.knowledge_pdf_ocr_processing_enabled
+                    and (
+                        settings.knowledge_pdf_text_processing_enabled
+                        or not isinstance(ocr_config, ProcessingAdmission)
+                        or ocr_config.extensions != (".pdf",)
+                        or not ocr_config.is_pdf_ocr
+                    )
+                )
+            ):
+                response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+                return {
+                    "status": "not_ready",
+                    "app": settings.app_name,
+                    "timestamp": time.time(),
+                    "components": [
+                        {
+                            "name": "knowledge_processing",
+                            "status": "failed",
+                            "latency_ms": None,
+                            "is_critical": True,
+                            "message": "Knowledge processing resources are not provisioned",
+                        }
+                    ],
+                }
 
         async def _check_db() -> bool:
             async with engine.connect() as conn:
@@ -65,7 +123,7 @@ async def health_ready(response: Response):
                     }
                 ],
             }
-    except Exception as exc:
+    except (SQLAlchemyError, TimeoutError, RuntimeError) as exc:
         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {

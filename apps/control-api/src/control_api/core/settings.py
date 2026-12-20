@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     database_max_overflow: int = Field(default=10, ge=0, le=100)
     database_pool_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     knowledge_intake_enabled: bool = False
+    knowledge_text_processing_enabled: bool = False
+    knowledge_pdf_text_processing_enabled: bool = False
+    knowledge_office_processing_enabled: bool = False
+    knowledge_pdf_ocr_processing_enabled: bool = False
     knowledge_upload_timeout_seconds: float = Field(default=120, gt=0, le=120)
     knowledge_upload_concurrency: int = Field(default=4, ge=1, le=16)
     s3_endpoint: str = ""
@@ -161,7 +165,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_auth_store(self) -> "Settings":
-        if self.environment.strip().lower() in ("production", "staging") and self.auth_store_type == "memory":
+        if (
+            self.environment.strip().lower() in ("production", "staging")
+            and self.auth_store_type == "memory"
+        ):
             raise ValueError(
                 "In-memory auth store is strictly forbidden in production and staging environments"
             )

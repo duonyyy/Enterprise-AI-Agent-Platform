@@ -1,0 +1,45 @@
+# C5 approved rev1.2 best-weights candidate: raster OCR only, not the PDF/Docling renderer.
+# Provision the two traineddata files + LICENSE separately in this build context.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git cmake g++ make pkg-config libleptonica-dev && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /src/tesseract
+RUN git init . && git remote add origin https://github.com/tesseract-ocr/tesseract.git && \
+    git fetch --depth 1 origin 4292f6890aa86ef64eba32090358f40f69dd6d28 && \
+    git checkout --detach 4292f6890aa86ef64eba32090358f40f69dd6d28
+RUN cmake -S . -B /build -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/opt/tesseract -DBUILD_TRAINING_TOOLS=OFF \
+    -DBUILD_TESTS=OFF -DDISABLE_CURL=ON -DDISABLE_ARCHIVE=ON \
+    -DGRAPHICS_DISABLED=ON -DOPENMP_BUILD=OFF -DDISABLED_LEGACY_ENGINE=ON && \
+    cmake --build /build --parallel 2 && cmake --install /build
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends liblept5 && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /opt/ocr-data /usr/share/licenses/tesseract /usr/share/licenses/tessdata
+COPY --from=builder /opt/tesseract /opt/tesseract
+COPY --from=builder /src/tesseract/LICENSE /usr/share/licenses/tesseract/LICENSE
+COPY eng.traineddata vie.traineddata /opt/ocr-data/
+COPY LICENSE /usr/share/licenses/tessdata/LICENSE
+RUN echo '8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba  /opt/ocr-data/eng.traineddata' | sha256sum -c - && \
+    echo 'b6b49293d95d0b6dbd8780174627e82c75be957b6f4ed9862155540d6b00bb45  /opt/ocr-data/vie.traineddata' | sha256sum -c - && \
+    dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' > /opt/os-packages.tsv
+ENV LD_LIBRARY_PATH=/opt/tesseract/lib TESSDATA_PREFIX=/opt/ocr-data \
+    OMP_THREAD_LIMIT=1 HOME=/tmp TMPDIR=/tmp
+LABEL org.opencontainers.image.source="https://github.com/tesseract-ocr/tesseract" \
+    org.opencontainers.image.revision="4292f6890aa86ef64eba32090358f40f69dd6d28" \
+    org.opencontainers.image.version="5.5.5" \
+    eap.ocr.assets.revision="e12c65a915945e4c28e237a9b52bc4a8f39a0cec" \
+    eap.ocr.assets.family="tessdata_best" \
+    eap.ocr.languages="vie+eng" \
+    eap.ocr.scope="raster-qualification-candidate-not-production-enabled"
+USER 65532:65532
+WORKDIR /tmp
+ENTRYPOINT ["/opt/tesseract/bin/tesseract"]
+CMD ["stdin", "stdout", "--tessdata-dir", "/opt/ocr-data", "--oem", "1", "--psm", "3", "-l", "vie+eng", "-c", "tessedit_create_tsv=1"]
+
+# Same runtime/assets, fixed server-owned English-priority target.
+FROM runtime AS english
+LABEL eap.ocr.languages="eng+vie"
+CMD ["stdin", "stdout", "--tessdata-dir", "/opt/ocr-data", "--oem", "1", "--psm", "3", "-l", "eng+vie", "-c", "tessedit_create_tsv=1"]

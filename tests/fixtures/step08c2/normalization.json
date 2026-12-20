@@ -1,0 +1,26 @@
+[
+  {
+    "id": "vietnamese-nfd-bom-crlf-tabs-zwj",
+    "original": "\ufeff  Tiếng Việt\r\n\tA\rB 👩‍💻  \n",
+    "expected": "  Tiếng Việt\n\tA\nB 👩‍💻  \n",
+    "transformations": ["leading_utf8_bom_removed", "newlines_to_lf", "unicode_to_nfc"]
+  },
+  {
+    "id": "repeated-native-text",
+    "original": "same same\n\nsame same\n",
+    "expected": "same same\n\nsame same\n",
+    "transformations": []
+  },
+  {
+    "id": "interior-bom-is-data",
+    "original": "A\ufeffB\t  C\n",
+    "expected": "A\ufeffB\t  C\n",
+    "transformations": []
+  },
+  {
+    "id": "nfc-hangul-and-combining",
+    "original": "가\ná é Å",
+    "expected": "가\ná é Å",
+    "transformations": ["unicode_to_nfc"]
+  }
+]
