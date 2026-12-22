@@ -2,10 +2,11 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Annotated, cast
 from uuid import UUID, uuid4
 
+from agent_contracts.knowledge_indexing import IndexArtifact, Publication, PublishRequest
 from control_api.core.auth import (
     SessionWorkspaceContext,
     get_current_authenticated_user,
@@ -17,10 +18,13 @@ from control_api.modules.knowledge.api.dependencies import context, get_objects,
 from control_api.modules.knowledge.api.multipart import parse_upload
 from control_api.modules.knowledge.dto.validation import idempotency_key, revision, validate
 from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError, Payload
+from control_api.modules.knowledge.repositories.index_verifier import PublicationIndexVerifier
+from control_api.modules.knowledge.repositories.publication import PublicationRepository
 from control_api.modules.knowledge.repositories.repository import KnowledgeRepository
 from control_api.modules.knowledge.repositories.storage import KnowledgeObjects
 from control_api.modules.knowledge.services.intake import IntakeService
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from control_api.modules.knowledge.services.publication import PublicationService
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -29,6 +33,10 @@ from platform_common.ingest_authority import (
     SessionAuthorityUnavailable,
     SessionBinding,
 )
+from platform_common.ingest_sessions import RedisIngestSessionAuthority
+from platform_common.knowledge_index import QdrantVectorIndex
+from platform_common.knowledge_types import RetrievalUnavailable
+from platform_common.object_contracts import RunDataStorageUnavailableError
 from pydantic import JsonValue
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.requests import ClientDisconnect
@@ -53,7 +61,11 @@ class KnowledgeRoute(APIRoute):
                 code, status = exc.code, exc.status
             except IngestAuthorityDenied:
                 code, status = "authority_denied", 403
-            except SessionAuthorityUnavailable:
+            except (
+                SessionAuthorityUnavailable,
+                RetrievalUnavailable,
+                RunDataStorageUnavailableError,
+            ):
                 code, status = "backend_unavailable", 503
             except HTTPException as exc:
                 status = exc.status_code
@@ -102,10 +114,71 @@ class KnowledgeRoute(APIRoute):
 router = APIRouter(
     prefix="/v1/workspaces/{workspace_id}/knowledge", tags=["knowledge"], route_class=KnowledgeRoute
 )
+
+
+async def publication_service(
+    repo: Annotated[KnowledgeRepository, Depends(get_repository)],
+    objects: Annotated[KnowledgeObjects, Depends(get_objects)],
+) -> AsyncIterator[PublicationService]:
+    if not settings.knowledge_publication_enabled or not settings.knowledge_qdrant_url:
+        raise KnowledgeError("backend_unavailable", 503)
+    # The collection comes from the verified SQL plan per operation; no caller URL/collection.
+    sessions = RedisIngestSessionAuthority(settings.redis_url)
+
+    class ScopedVerifier:
+        async def verify(self, artifact: IndexArtifact, chunks: tuple[Payload, ...]) -> None:
+            with QdrantVectorIndex(
+                url=settings.knowledge_qdrant_url,
+                collection=artifact.plan.collection,
+                api_key=settings.knowledge_qdrant_api_key.get_secret_value() or None,
+                timeout_seconds=5,
+            ) as selected:
+                await PublicationIndexVerifier(selected).verify(artifact, chunks)
+
+    try:
+        yield PublicationService(PublicationRepository(repo), objects, ScopedVerifier(), sessions)
+    finally:
+        await sessions.aclose()
+
+
+@router.get("/document-versions/{version_id}/preview", operation_id="review_knowledge_version")
+async def review_version(
+    version_id: UUID,
+    request: Request,
+    ctx: Annotated[SessionWorkspaceContext, Depends(context)],
+    service: Annotated[PublicationService, Depends(publication_service)],
+    offset: Annotated[int, Query(ge=0, lt=10000)] = 0,
+    limit: Annotated[int, Query(ge=1, le=20)] = 20,
+) -> JSONResponse:
+    async with asyncio.timeout(settings.knowledge_publication_timeout_seconds), _publications:
+        result = await service.review(actor(ctx), version_id, offset=offset, limit=limit)
+    return JSONResponse(result, headers={"ETag": f'"r{result["revision"]}"'})
+
+
+@router.post(
+    "/document-versions/{version_id}/publish",
+    response_model=Publication,
+    operation_id="publish_knowledge_version",
+)
+async def publish_version(
+    version_id: UUID,
+    data: PublishRequest,
+    request: Request,
+    ctx: Annotated[SessionWorkspaceContext, Depends(context)],
+    service: Annotated[PublicationService, Depends(publication_service)],
+) -> Publication:
+    if len(request.headers.getlist("if-match")) > 1:
+        raise KnowledgeError("invalid_request", 400)
+    expected = revision(request.headers.get("if-match"))
+    async with asyncio.timeout(settings.knowledge_publication_timeout_seconds), _publications:
+        return await service.publish(actor(ctx), version_id, expected)
+
+
 Repo = Annotated[KnowledgeRepository, Depends(get_repository)]
 Context = Annotated[SessionWorkspaceContext, Depends(context)]
 Objects = Annotated[KnowledgeObjects, Depends(get_objects)]
 _uploads = asyncio.Semaphore(settings.knowledge_upload_concurrency)
+_publications = asyncio.Semaphore(settings.knowledge_upload_concurrency)
 
 
 def actor(ctx: SessionWorkspaceContext) -> Actor:

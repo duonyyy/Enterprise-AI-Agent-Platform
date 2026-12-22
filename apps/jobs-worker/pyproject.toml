@@ -12,6 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+indexing = ["agent-runtime[retrieval]"]
 text-processing = [
     "markdown-it-py==4.2.0",
     "regex==2026.9.29",

@@ -30,6 +30,7 @@ EXPECTED_MIGRATIONS: Final[tuple[str, ...]] = (
     "0013_model_response_receipts_and_run_results.sql",
     "0014_knowledge_intake_receipts.sql",
     "0015_knowledge_text_processing.sql",
+    "0016_knowledge_index_publication.sql",
 )
 
 APPROVED_DELTA_TABLES: Final[frozenset[str]] = frozenset({"iam.workspace_invitations"})
@@ -987,6 +988,26 @@ def validate_database_schema(migrations_dir: Path | None = None) -> list[str]:
         re.IGNORECASE,
     ):
         errors.append("0014 must preserve existing RLS and role boundaries")
+
+    index_sql = (target_dir / "0016_knowledge_index_publication.sql").read_text(
+        encoding="utf-8-sig"
+    )
+    index_executable, _ = _sql_structure(index_sql)
+    if FORBIDDEN_DDL_IN_POLICY_MIGRATION_RE.search(index_executable) or re.search(
+        r"SECURITY\s+DEFINER|BYPASSRLS|DISABLE\s+ROW\s+LEVEL|CREATE\s+ROLE",
+        index_executable,
+        re.IGNORECASE,
+    ):
+        errors.append("0016 must preserve tables, RLS and role boundaries")
+    for required in (
+        "index_plan_group",
+        "index_proof_group",
+        "one_published_document_version",
+        "guard_index_version",
+        "guard_index_ref",
+    ):
+        if required not in index_executable:
+            errors.append("0016 missing index/publication invariant: " + required)
 
     return errors
 

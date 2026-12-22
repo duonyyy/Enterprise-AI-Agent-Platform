@@ -203,6 +203,7 @@ class ProcessingConsumer[Sandbox: ProcessingSandbox]:
             try:
                 lease = await self.repository.claim(job, worker_id)
             except IngestAuthorityDenied:
+                await self.repository.deny_unleased(job)
                 continue
             if lease is not None:
                 return lease

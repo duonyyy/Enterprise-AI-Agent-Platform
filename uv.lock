@@ -1011,6 +1011,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+indexing = [
+    { name = "agent-runtime", extra = ["retrieval"] },
+]
 text-processing = [
     { name = "markdown-it-py" },
     { name = "regex" },
@@ -1021,6 +1024,7 @@ text-processing = [
 [package.metadata]
 requires-dist = [
     { name = "agent-runtime", editable = "apps/agent-runtime" },
+    { name = "agent-runtime", extras = ["retrieval"], marker = "extra == 'indexing'", editable = "apps/agent-runtime" },
     { name = "cryptography", specifier = ">=44.0.0" },
     { name = "markdown-it-py", marker = "extra == 'text-processing'", specifier = "==4.2.0" },
     { name = "platform-common", editable = "libs/python/platform-common" },
@@ -1031,7 +1035,7 @@ requires-dist = [
     { name = "tokenizers", marker = "extra == 'text-processing'", specifier = "==0.22.2" },
     { name = "transformers", marker = "extra == 'text-processing'", specifier = "==5.10.2" },
 ]
-provides-extras = ["text-processing"]
+provides-extras = ["indexing", "text-processing"]
 
 [[package]]
 name = "jsonpatch"

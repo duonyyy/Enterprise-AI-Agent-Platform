@@ -120,6 +120,7 @@ class ProcessingRepository:
         enabled: bool = False,
         backend_available: bool = False,
         lease_seconds: float = 30,
+        index_stage: bool = False,
     ) -> None:
         if not 0 < lease_seconds <= 900:
             raise ValueError("parse_lease_limit")
@@ -128,6 +129,7 @@ class ProcessingRepository:
         self.profile_sha256 = profile_sha256
         self.enabled, self.backend_available = enabled, backend_available
         self.lease_seconds = lease_seconds
+        self.index_stage = index_stage
 
     def params(self, job: UUID) -> dict[str, object]:
         return {"tenant_id": self.tenant_id, "workspace_id": self.workspace_id, "job_id": job}
@@ -152,6 +154,14 @@ class ProcessingRepository:
     async def inspect(self, job: UUID) -> ProcessingSnapshot:
         async with self.transaction() as s:
             return await self._snapshot(s, job)
+
+    async def deny_unleased(self, job: UUID) -> None:
+        """Record a current denial without stealing a lease or authorizing work."""
+        before = await self.inspect(job)
+        async with self.transaction() as session:
+            current = await self._lock_domain(session, before, None, permissions=False)
+            if current.row["status"] == "queued":
+                await self._close_unleased(session, current, "authority_denied")
 
     async def authorize(self, job: UUID) -> tuple[ProcessingSnapshot, SessionEvidence]:
         snapshot = await self.inspect(job)
@@ -328,7 +338,9 @@ class ProcessingRepository:
         except IngestAuthorityDenied:
             async with self.transaction() as s:
                 current = await self._lock_domain(s, preview, None, permissions=False)
-                if current.row["status"] == "queued" and current.row["parse_manifest_ref"] is None:
+                if current.row["status"] == "queued" and (
+                    (current.row["parse_manifest_ref"] is not None) == self.index_stage
+                ):
                     await self._close_unleased(s, current, "authority_denied")
             raise
         async with self.transaction() as s:
@@ -343,10 +355,11 @@ class ProcessingRepository:
             if (
                 r["status"] != "queued"
                 or r["available_at"] > r["db_now"]
-                or r["parse_manifest_ref"] is not None
+                or (r["parse_manifest_ref"] is not None) != self.index_stage
             ):
                 return None
             if int(r["attempt"]) >= min(int(r["max_attempts"]), 3):
+                await self._close_unleased(s, current, "attempts_exhausted")
                 return None
             active = (
                 await s.execute(
@@ -440,7 +453,9 @@ class ProcessingRepository:
                 WHERE j.tenant_id=:tenant_id AND j.workspace_id=:workspace_id
                 AND j.job_type='ingest' AND j.run_id IS NULL AND j.ingest_authority_ciphertext IS NOT NULL
                 AND v.intake_contract_version='2.0' AND v.receipt_phase='accepted'
-                AND v.processing_profile_sha256=:profile AND v.parse_manifest_ref IS NULL
+                AND v.processing_profile_sha256=:profile
+                AND (v.parse_manifest_ref IS NOT NULL)=:index_stage
+                AND v.status IN ('draft','ingesting')
                 AND v.admission_plan->>'extension'=ANY(CAST(:extensions AS text[])) AND """
                             + condition
                             + " ORDER BY j.available_at,j.id LIMIT 32"
@@ -450,6 +465,7 @@ class ProcessingRepository:
                             "workspace_id": self.workspace_id,
                             "profile": self.profile_sha256,
                             "extensions": list(extensions),
+                            "index_stage": self.index_stage,
                         },
                     )
                 )
@@ -462,7 +478,7 @@ class ProcessingRepository:
         before, parent = await self.authorize(UUID(lease.job_id))
         async with self.transaction() as s:
             current = await self._lock_domain(s, before, parent)
-            if current.row["parse_manifest_ref"] is not None:
+            if (current.row["parse_manifest_ref"] is not None) != self.index_stage:
                 raise LostJobLeaseError("Parse stage already activated")
             await self._fence(s, lease)
             await s.execute(
@@ -479,7 +495,7 @@ class ProcessingRepository:
             await self._fence(s, lease)
             if (
                 lease.attempt >= min(int(r["max_attempts"]), 3)
-                or r["parse_manifest_ref"] is not None
+                or (r["parse_manifest_ref"] is not None) != self.index_stage
             ):
                 raise IngestAuthorityDenied("parse_retry_not_allowed")
             await s.execute(
@@ -502,7 +518,7 @@ class ProcessingRepository:
             current = await self._lock_domain(s, before, parent, permissions=not denied)
             r = current.row
             if (
-                r["parse_manifest_ref"] is not None
+                (r["parse_manifest_ref"] is not None) != self.index_stage
                 or r["status"] != "leased"
                 or r["leased_until"] > r["db_now"]
             ):
@@ -541,7 +557,7 @@ class ProcessingRepository:
     ) -> None:
         """Recovery/admission denial only after domain locks; never steal a live lease."""
         r = snapshot.row
-        if r["parse_manifest_ref"] is not None or (
+        if (r["parse_manifest_ref"] is not None) != self.index_stage or (
             r["status"] == "leased" and r["leased_until"] > r["db_now"]
         ):
             raise LostJobLeaseError("Cannot close active processing claim")
