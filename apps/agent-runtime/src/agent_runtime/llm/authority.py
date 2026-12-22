@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from agent_contracts.model_contracts import ModelProfile
+from platform_common.execution import LeaseIdentity
 from platform_common.rls import set_rls_context
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +33,15 @@ class ModelBinding:
 PrincipalCheck = Callable[[RuntimePrincipal], Awaitable[RuntimePrincipal]]
 
 
+@dataclass(frozen=True, slots=True)
+class IngestModelScope:
+    """Trusted host injection; not a request DTO and never made from a run token."""
+
+    lease: LeaseIdentity
+    user_id: UUID
+    revalidate: Callable[[], Awaitable[object]]
+
+
 async def check_runtime_principal(principal: RuntimePrincipal) -> RuntimePrincipal:
     return await revalidate_runtime_authorization(principal, required_scope="run:start")
 
@@ -48,6 +58,69 @@ class ModelAuthority:
             for key, value in bindings.items()
         }
         self._principal_check = principal_check
+
+    async def authorize_ingest(
+        self, session: AsyncSession, scope: IngestModelScope, model_config_id: UUID
+    ) -> ModelBinding:
+        """D1: grant/session checks stay with the ingest owner, run checks stay unchanged."""
+        lease = scope.lease
+        if lease.run_id is not None:
+            raise ModelPolicyDeniedError("Ingestion cannot use a run association")
+        await scope.revalidate()
+        await set_rls_context(
+            session,
+            tenant_id=lease.tenant_id,
+            workspace_id=lease.workspace_id,
+            user_id=str(scope.user_id),
+        )
+        binding = self._bindings.get(model_config_id)
+        if (
+            binding is None
+            or binding.endpoint_url is not None
+            or binding.profile.provider != "local"
+        ):
+            raise ModelPolicyDeniedError("Local ingestion model is not provisioned")
+        row = (
+            (
+                await session.execute(
+                    text("""
+          SELECT m.provider,m.provider_model_id,m.secret_ref FROM runtime.jobs j
+          JOIN knowledge.ingestion_jobs i ON (i.tenant_id,i.workspace_id,i.runtime_job_id)=(j.tenant_id,j.workspace_id,j.id)
+          JOIN knowledge.document_versions v ON (v.tenant_id,v.workspace_id,v.id)=(i.tenant_id,i.workspace_id,i.document_version_id)
+          JOIN knowledge.documents d ON (d.tenant_id,d.workspace_id,d.id)=(v.tenant_id,v.workspace_id,v.document_id)
+          JOIN catalog.model_configs m ON (m.tenant_id,m.workspace_id,m.id)=(j.tenant_id,j.workspace_id,:model)
+          WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace AND j.id=:job
+            AND j.run_id IS NULL AND j.job_type='ingest' AND j.status='leased'
+            AND j.leased_by=:worker AND j.lease_token=:token AND j.attempt=:attempt
+            AND j.leased_until>clock_timestamp() AND j.ingest_authority_expires_at>clock_timestamp()
+            AND v.uploader_id=:actor AND v.status='ingesting' AND d.deleted_at IS NULL
+            AND v.index_plan->>'model_config_id'=:model_text AND m.status='active'
+          FOR SHARE OF m
+        """),
+                    {
+                        "tenant": UUID(lease.tenant_id),
+                        "workspace": UUID(lease.workspace_id),
+                        "job": UUID(lease.job_id),
+                        "worker": lease.leased_by,
+                        "token": UUID(lease.lease_token),
+                        "attempt": lease.attempt,
+                        "actor": scope.user_id,
+                        "model": model_config_id,
+                        "model_text": str(model_config_id),
+                    },
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            row is None
+            or (row["provider"], row["provider_model_id"])
+            != (binding.profile.provider, binding.profile.model_id)
+            or row["secret_ref"] is not None
+        ):
+            raise ModelPolicyDeniedError("Ingest model or current lease is unavailable")
+        return ModelBinding(binding.profile.model_copy(deep=True))
 
     async def authorize(
         self,

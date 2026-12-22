@@ -10,7 +10,12 @@ RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuse
     pip install --no-cache-dir "uv==0.11.26"
 
 COPY . /app
-RUN uv sync --frozen --no-dev --package jobs-worker && chown -R appuser:appuser /app
+ARG KNOWLEDGE_PROCESSING=false
+RUN if [ "$KNOWLEDGE_PROCESSING" = "true" ]; then \
+      uv sync --frozen --no-dev --package jobs-worker --extra text-processing --extra indexing; \
+    else \
+      uv sync --frozen --no-dev --package jobs-worker; \
+    fi && chown -R appuser:appuser /app
 
 USER appuser
 

@@ -93,7 +93,7 @@ dẫn cũ và thêm đường dẫn mới, nên không bỏ sót mã bị chuy�
 | Migration, thư viện dùng chung, contracts, dependency Python, fixture dùng chung, CI hoặc đường dẫn chưa nhận diện | Toàn bộ nhóm integration PR |
 | Chỉ tài liệu hướng dẫn | Bộ nhanh; không khởi động integration hoặc build không liên quan |
 
-Danh mục hiện tại phân loại rõ 32 module integration cho PR và 38 module nghiệm
+Danh mục hiện tại phân loại rõ 32 module integration cho PR và 39 module nghiệm
 thu thủ công. Các bộ parser/OCR, E5 thật, browser E2E và những bộ nghiệm thu
 chuyên biệt về phục hồi/crash/mất ACK được đánh dấu `MANUAL_TESTS` không tự chạy
 trong PR, kể cả khi mở rộng phạm vi PR. Module PR vẫn có thể giữ các ca restart,
@@ -142,6 +142,89 @@ Kiểm tra bộ chọn test trước khi sửa mapping:
 ```powershell
 uv run --all-packages --extra text-processing pytest tests/contract/test_ci_test_selection.py -q
 ```
+
+## Knowledge index và Publish (08-D)
+
+Các flag mới mặc định tắt: `KNOWLEDGE_INDEX_PROCESSING_ENABLED` cho worker và
+`KNOWLEDGE_PUBLICATION_ENABLED` cho Control API. `KNOWLEDGE_QDRANT_URL`/API key
+là cấu hình phía server; client không được chọn endpoint/collection/model.
+Control API cần cấu hình này để xác minh index trước Publish. E5 dùng snapshot
+được provision offline theo revision đã ghim; `MODEL_GATEWAY_CONFIG_PATH` cần
+route E5 có model config active và pricing local zero được khai báo rõ.
+
+Entry point `python -m jobs_worker.main` ráp consumer và quản lý tài nguyên trên
+cùng event loop. Mỗi process nhận đúng một tenant/workspace/profile; các worker
+khác có thể xử lý profile khác. Không tự tạo model config, budget, bucket,
+collection, profile hoặc grant cho backlog.
+
+Chuẩn bị trên execution host đã được phê duyệt:
+
+1. Dùng các dependency đã ghim: `uv sync --locked --package jobs-worker --extra text-processing --extra indexing`.
+2. Copy `apps/jobs-worker/knowledge-worker.example.json` ra thư mục cấu hình riêng,
+   thay các placeholder. Schema cấu hình: `contracts/jsonschema/knowledge-worker.v1.schema.json`.
+   `KNOWLEDGE_WORKER_CONFIG_PATH` phải là đường dẫn tuyệt đối.
+   `profile_path` trỏ tới đúng JSON canonical ProfilePin đã qualify; `profile_sha256`
+   khớp byte chính xác. Không tạo profile mới chỉ để worker khởi động.
+3. `grant_key_env` ánh xạ các key ID đang dùng bởi admission sang tên biến
+   `KNOWLEDGE_INGEST_KEY_*`. Host cấp khóa base64 32 bytes, scope riêng cho
+   knowledge-processing / tenant / workspace / knowledge_parse_chunk; không dùng
+   khóa session/run/model và không ghi key vào JSON/Git. Giữ key ID cũ khi cần
+   recovery; worker không tự rotate hoặc cấp lại grant đã hết hạn.
+4. Cấu hình `WORKER_TENANT_ID`, `WORKER_WORKSPACE_ID`, `DATABASE_URL` bằng application
+   role có RLS, `REDIS_URL`, S3, `MODEL_GATEWAY_CONFIG_PATH`, snapshot E5 offline,
+   Qdrant URL/API key. Model config local E5 phải active và workspace có budget.
+   Collection đúng 384d Cosine phải được provision trước; startup chỉ đọc kiểm tra.
+5. Chỉ bật flag parse khớp profile: `KNOWLEDGE_TEXT_PROCESSING_ENABLED`,
+   `KNOWLEDGE_OFFICE_PROCESSING_ENABLED`, `KNOWLEDGE_PDF_TEXT_PROCESSING_ENABLED`
+   hoặc `KNOWLEDGE_PDF_OCR_PROCESSING_ENABLED`. Để chỉ xử lý output 08-C đã có,
+   tắt cả bốn flag parse. Bật `KNOWLEDGE_INDEX_PROCESSING_ENABLED` để nối index.
+6. Với parse: host cung cấp Docker executable tuyệt đối, context đã duyệt và
+   thư mục journal bền vững riêng cho từng process. Không dùng journal của worker
+   khác. OCR thêm `ocr_config_path` tới compound config đã qualify, đúng cả ba
+   image digest; code giữ nguyên image/asset/sandbox checks. Thiếu parser image
+   không tải ngầm hoặc đổi backend.
+
+Nạp biến development từ file đã ignore và chạy một lượt xử lý thực:
+
+```powershell
+uv run --no-sync --env-file .env python -m jobs_worker.main --mode jobs --once
+```
+
+Bỏ `--once` để chạy liên tục. Giữ flags tắt cho đến khi host được provision;
+startup sai cấu hình sẽ báo lỗi. `--once` chỉ xử lý job đến hạn, không chờ retry
+đến hạn trong tương lai. API admission vẫn phải được host cấu hình profile/key
+đúng như thiết kế 08-C; worker không tự bật admission hoặc thay quyền upload.
+
+Image worker cơ bản giữ mặc định nhẹ. Khi cần E5/parser Python dependencies,
+build với `--build-arg KNOWLEDGE_PROCESSING=true`; extra `indexing` dùng lại
+`agent-runtime[retrieval]` đã ghim, không thêm model/provider mới. Runtime cần
+mount snapshot/config/journal theo execution-host policy; image không chứa key,
+model weights hoặc tự cấp quyền Docker socket. Worker parse cần host Docker
+executable phù hợp; không đưa daemon credentials vào parser sandbox.
+
+`JobWorker.from_environment(index_processing=...)` vẫn hỗ trợ host injection có
+chủ đích; main mặc định đã dùng composition thật. Fixture mẫu nằm ở
+`tests/integration/test_knowledge_index_publish_real.py`, có ca chạy subprocess
+bằng chính entrypoint trên, không dùng factory thay thế.
+
+Các endpoint mới dưới `/v1/workspaces/{workspace_id}/knowledge`:
+
+- `GET /document-versions/{version_id}/preview?offset=0&limit=20`: cần read + manage,
+  trả ETag revision của document và các chunk/locator giới hạn trong response.
+- `POST /document-versions/{version_id}/publish`: body `{}`, header `If-Match` lấy
+  từ ETag; cần read + manage. Kiểm lại file nguồn/index/quyền trước transaction
+  công bố, giữ phiên bản cũ dưới trạng thái superseded. Upload-only không Publish.
+
+Migration tiến `0016_knowledge_index_publication.sql` không thêm bảng/status.
+Cần review và chạy bằng migration identity theo quy trình ở trên; các tests chỉ
+apply vào fixture do chúng tạo. Không chạy migration trên database ứng dụng chỉ
+vì có hướng dẫn này. JSON Schema index/Publish/event ở
+`contracts/jsonschema/knowledge-indexing.v1.schema.json`.
+
+Bộ integration này thuộc Full Acceptance: cần PostgreSQL, Redis, MinIO, Qdrant,
+weights E5 thật và các resource parser đã qualify để chạy cả các mẫu định dạng.
+Dùng fixture có ownership marker; test source-loss chỉ xóa object tổng hợp do
+fixture sở hữu. Phần này chưa cung cấp search/answer/UI hoặc physical purge.
 
 ## Rules
 

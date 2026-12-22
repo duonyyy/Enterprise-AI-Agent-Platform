@@ -18,6 +18,7 @@ class CanonicalSchemaBuildHook(BuildHookInterface):
             "run-result",
             "knowledge-api",
             "knowledge-processing",
+            "knowledge-indexing",
         ):
             relative = Path("agent_contracts/schemas") / (name + ".v1.schema.json")
             canonical = (project / "../../../contracts/jsonschema" / relative.name).resolve()

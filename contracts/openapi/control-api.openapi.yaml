@@ -3460,6 +3460,151 @@ paths:
       - SessionCookie: []
       - BearerAuth: []
 
+  /v1/workspaces/{workspace_id}/knowledge/document-versions/{version_id}/publish:
+    post:
+      operationId: publish_knowledge_version
+      description: Manual Publish. Requires current read AND manage, active session,
+        complete verified index and document revision. Does not enable search/answer.
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+      parameters:
+      - &id001
+        name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - &id002
+        name: version_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"r[1-9][0-9]*"$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../jsonschema/knowledge-indexing.v1.schema.json#/$defs/PublishRequest
+      responses:
+        '200':
+          description: Publication committed; previous version retained in history.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-indexing.v1.schema.json#/$defs/Publication
+        '400': &id003
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '401': &id004
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '403': &id005
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '404': &id006
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '409': &id007
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '412': &id008
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '422': &id009
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '428': &id010
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+        '503': &id011
+          description: Fail closed; error contains no document content or credentials.
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-api.v1.schema.json#/$defs/Error
+  /v1/workspaces/{workspace_id}/knowledge/document-versions/{version_id}/preview:
+    get:
+      operationId: review_knowledge_version
+      description: Bounded preview for current read AND manage; no grant from upload
+        privilege.
+      security:
+      - SessionCookie: []
+      - BearerAuth: []
+      parameters:
+      - *id001
+      - *id002
+      - name: offset
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 9999
+          default: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 20
+      responses:
+        '200':
+          description: Private bounded preview; ETag is the document revision.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: ../jsonschema/knowledge-indexing.v1.schema.json#/$defs/ReviewPage
+        '400': *id003
+        '401': *id004
+        '403': *id005
+        '404': *id006
+        '409': *id007
+        '412': *id008
+        '422': *id009
+        '428': *id010
+        '503': *id011
+
 components:
   securitySchemes:
     SessionCookie:

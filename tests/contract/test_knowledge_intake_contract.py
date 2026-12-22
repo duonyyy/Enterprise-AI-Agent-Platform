@@ -28,7 +28,7 @@ def metadata(data=b"hello", filename="note.txt", mime="text/plain"):
     }
 
 
-def test_canonical_operations_match_mounted_routes_without_future_capabilities():
+def test_canonical_operations_match_intake_and_approved_publication_routes():
     canonical = yaml.safe_load(Path("contracts/openapi/control-api.openapi.yaml").read_text())
     expected = {
         (method.upper(), path): op["operationId"]
@@ -39,7 +39,8 @@ def test_canonical_operations_match_mounted_routes_without_future_capabilities()
     }
     actual = {(method, r.path): r.operation_id for r in router.routes for method in r.methods}
     assert actual == expected
-    assert len(actual) == 14
+    assert len(actual) == 16
+    assert not any(path.endswith(("/search", "/source")) for _, path in actual)
     assert len(schema()["$defs"]) == 18
 
 

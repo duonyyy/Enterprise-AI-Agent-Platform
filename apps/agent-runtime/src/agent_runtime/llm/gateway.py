@@ -30,7 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agent_runtime.auth import RuntimePrincipal
-from agent_runtime.llm.authority import ModelAuthority, ModelBinding
+from agent_runtime.llm.authority import IngestModelScope, ModelAuthority, ModelBinding
 from agent_runtime.llm.budget import (
     AdmissionEnvelope,
     calculate_admission_envelope,
@@ -73,6 +73,27 @@ class _Call:
 
 
 class ModelGateway:
+    async def embed_ingest(
+        self,
+        session: AsyncSession,
+        request: ModelEmbeddingRequest,
+        scope: IngestModelScope,
+    ) -> ModelEmbeddingResponse:
+        from .ingest_embedding import embed_ingest
+
+        try:
+            return await embed_ingest(
+                session,
+                request,
+                scope,
+                authority=self._authority,
+                ledger=self._ledger,
+                adapter=self._embedding,
+                timeout_seconds=self._timeout,
+            )
+        except TimeoutError:
+            raise ModelTimeoutError() from None
+
     def __init__(
         self,
         *,

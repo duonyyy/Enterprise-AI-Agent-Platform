@@ -79,6 +79,64 @@ class ReconciliationLease:
 class PostgresModelBudgetLedger:
     """Owns atomic budget state transitions using a workspace-row lock."""
 
+    async def local_ingest_dispatch(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: UUID,
+        workspace_id: UUID,
+        reservation_id: UUID,
+        attempt_id: UUID,
+        job_id: UUID,
+    ) -> UUID:
+        """Replay only pure local E5 computation at an explicit zero provider tariff.
+
+        Never used for HTTP models. Recompute may consume CPU again, but cannot
+        issue a billable remote call; settlement remains once per logical batch.
+        """
+        await self._scope(session, tenant_id, workspace_id)
+        row = (
+            (
+                await session.execute(
+                    text("""
+            SELECT r.status,a.dispatch_token FROM ops.model_reservations r
+            JOIN ops.model_attempts a ON (a.tenant_id,a.workspace_id,a.reservation_id)=(r.tenant_id,r.workspace_id,r.id)
+            JOIN catalog.model_configs m ON (m.tenant_id,m.workspace_id,m.id)=(r.tenant_id,r.workspace_id,r.model_config_id)
+            WHERE r.tenant_id=:tenant AND r.workspace_id=:workspace AND r.id=:reservation
+              AND a.id=:attempt AND r.run_id IS NULL AND r.job_id=:job
+              AND r.caller_kind='job' AND r.caller_id=:job AND r.reserved_cost_usd=0
+              AND r.pricing_snapshot->>'cost_per_prompt_token_usd'='0'
+              AND r.pricing_snapshot->>'cost_per_completion_token_usd'='0'
+              AND m.provider='local' AND m.provider_model_id='intfloat/multilingual-e5-small'
+              AND m.status='active'
+            FOR UPDATE OF r,a
+        """),
+                    {
+                        "tenant": tenant_id,
+                        "workspace": workspace_id,
+                        "reservation": reservation_id,
+                        "attempt": attempt_id,
+                        "job": job_id,
+                    },
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise SettlementConflictError("Local ingestion dispatch binding unavailable")
+        if row["status"] == "reserved":
+            return await self.mark_dispatched(
+                session,
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                reservation_id=reservation_id,
+                attempt_id=attempt_id,
+            )
+        if row["status"] not in {"dispatched", "unknown", "settled"}:
+            raise SettlementConflictError("Local ingestion reservation is closed")
+        return UUID(str(row["dispatch_token"]))
+
     async def reserve(
         self,
         session: AsyncSession,

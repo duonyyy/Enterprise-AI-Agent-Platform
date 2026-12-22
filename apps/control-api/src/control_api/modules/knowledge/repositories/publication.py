@@ -1,0 +1,223 @@
+"""Read/manage publication, with all remote reads outside the final transaction."""
+
+from uuid import UUID
+
+from agent_contracts.knowledge_indexing import (
+    DocumentPublishedEvent,
+    IndexPlan,
+    IndexProof,
+    Publication,
+)
+from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError
+from control_api.modules.knowledge.models.publication import PublicationSnapshot, SourcePointer
+from platform_common.event_bus import PostgresOutboxEventBus
+from platform_common.ingest_authority import SessionEvidence
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .repository import KnowledgeRepository
+
+
+class PublicationRepository:
+    def __init__(self, repository: KnowledgeRepository) -> None:
+        self.repository = repository
+
+    async def _snapshot(
+        self, session: AsyncSession, role: str, actor: Actor, version: UUID
+    ) -> PublicationSnapshot:
+        repo = self.repository
+        selector = (
+            (
+                await session.execute(
+                    text("""SELECT document_id,base_id FROM knowledge.document_versions
+            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:version"""),
+                    {**actor.params(), "version": version},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if selector is None:
+            raise KnowledgeError("not_found", 404)
+        _, actions = await repo.base(session, actor, role, selector["base_id"])
+        if not {"read", "manage"} <= actions:
+            raise KnowledgeError("forbidden", 403)
+        document = (
+            (
+                await session.execute(
+                    text("""SELECT revision,deleted_at FROM knowledge.documents
+            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id FOR UPDATE"""),
+                    {**actor.params(), "id": selector["document_id"]},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        row = (
+            (
+                await session.execute(
+                    text("""SELECT * FROM knowledge.document_versions
+            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id FOR UPDATE"""),
+                    {**actor.params(), "id": version},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if document is None or document["deleted_at"] is not None or row is None:
+            raise KnowledgeError("not_found", 404)
+        if row["status"] not in ("ready", "published") or row["index_proof"] is None:
+            raise KnowledgeError("version_not_ready", 409)
+        plan = IndexPlan.model_validate(row["index_plan"])
+        proof = IndexProof.model_validate(row["index_proof"])
+        if (
+            plan.sha256 != row["index_plan_sha256"]
+            or proof.sha256 != row["index_verified_sha256"]
+            or proof.plan_sha256 != plan.sha256
+            or plan.manifest_sha256 != row["parse_manifest_sha256"]
+        ):
+            raise KnowledgeError("index_integrity", 409)
+        model = (
+            await session.execute(
+                text("""SELECT id FROM catalog.model_configs
+            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id
+            AND status='active' AND provider='local' AND provider_model_id=:model FOR SHARE"""),
+                {**actor.params(), "id": plan.model_config_id, "model": plan.model},
+            )
+        ).scalar_one_or_none()
+        if model is None:
+            raise KnowledgeError("dependency_unavailable", 409)
+        rows = (
+            (
+                await session.execute(
+                    text("""SELECT c.id,c.ordinal,c.content,c.metadata,r.point_id,
+            r.content_sha256,r.vector_sha256,r.collection_name,r.embedding_model,r.embedding_revision,r.state
+            FROM knowledge.chunks c LEFT JOIN knowledge.vector_refs r
+            ON (r.tenant_id,r.workspace_id,r.chunk_id)=(c.tenant_id,c.workspace_id,c.id)
+            WHERE c.tenant_id=:tenant_id AND c.workspace_id=:workspace_id AND c.document_version_id=:version
+            ORDER BY c.ordinal LIMIT 10001"""),
+                    {**actor.params(), "version": version},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if len(rows) != len(proof.points):
+            raise KnowledgeError("index_integrity", 409)
+        for chunk_row, point in zip(rows, proof.points, strict=True):
+            if (
+                chunk_row["id"],
+                chunk_row["point_id"],
+                chunk_row["content_sha256"],
+                chunk_row["vector_sha256"],
+                chunk_row["collection_name"],
+                chunk_row["embedding_model"],
+                chunk_row["embedding_revision"],
+                chunk_row["state"],
+            ) != (
+                point.chunk_id,
+                point.point_id,
+                point.content_sha256,
+                point.vector_sha256,
+                plan.collection,
+                plan.model,
+                plan.revision,
+                "indexed",
+            ):
+                raise KnowledgeError("index_integrity", 409)
+        return PublicationSnapshot(
+            actor,
+            selector["base_id"],
+            selector["document_id"],
+            version,
+            document["revision"],
+            plan,
+            proof,
+            row["index_artifact_ref"],
+            row["index_artifact_sha256"],
+            row["index_artifact_size_bytes"],
+            tuple(
+                {
+                    "id": str(row["id"]),
+                    "ordinal": row["ordinal"],
+                    "content": row["content"],
+                    "metadata": row["metadata"],
+                }
+                for row in rows
+            ),
+            SourcePointer(
+                row["parse_manifest_ref"],
+                row["parse_manifest_sha256"],
+                row["parse_manifest_size_bytes"],
+            ),
+            SourcePointer(
+                row["object_key"], str(row["checksum_sha256"]).strip(), row["file_size_bytes"]
+            ),
+            SourcePointer(
+                row["normalized_ref"],
+                row["normalized_artifact_sha256"],
+                row["normalized_size_bytes"],
+            ),
+        )
+
+    async def inspect(self, actor: Actor, version: UUID) -> PublicationSnapshot:
+        async with self.repository.transaction(actor) as (session, role):
+            return await self._snapshot(session, role, actor, version)
+
+    async def publish(
+        self, snapshot: PublicationSnapshot, expected: int, evidence: SessionEvidence
+    ) -> Publication:
+        actor = snapshot.actor
+        repo = self.repository
+        async with repo.transaction(actor) as (session, role):
+            current = await self._snapshot(session, role, actor, snapshot.version_id)
+            evidence.require_fresh()
+            if actor.session != evidence.binding:
+                raise KnowledgeError("forbidden", 403)
+            if current.revision != expected:
+                raise KnowledgeError("revision_stale", 412)
+            if current != snapshot:
+                raise KnowledgeError("stale_version", 409)
+            if expected >= 9223372036854775807:
+                raise KnowledgeError("version_not_ready", 409)
+            p = {**actor.params(), "document": snapshot.document_id, "version": snapshot.version_id}
+            # All versions of this document are serialized by its row lock.
+            await session.execute(
+                text("""UPDATE knowledge.document_versions SET status='superseded'
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND document_id=:document
+                AND status='published' AND id<>:version"""),
+                p,
+            )
+            await session.execute(
+                text("""UPDATE knowledge.document_versions SET status='published',
+                published_at=COALESCE(published_at,clock_timestamp()) WHERE tenant_id=:tenant_id
+                AND workspace_id=:workspace_id AND id=:version"""),
+                p,
+            )
+            await session.execute(
+                text("""UPDATE knowledge.documents SET revision=revision+1
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:document"""),
+                p,
+            )
+            await repo.audit(session, actor, "knowledge.document.published", snapshot.version_id)
+            await PostgresOutboxEventBus(repo.factory).publish_in_transaction(
+                session,
+                "knowledge.document.published",
+                f"{actor.tenant_id}:{actor.workspace_id}",
+                DocumentPublishedEvent(
+                    tenant_id=actor.tenant_id,
+                    workspace_id=actor.workspace_id,
+                    document_id=snapshot.document_id,
+                    document_version_id=snapshot.version_id,
+                    revision=expected + 1,
+                ).model_dump(mode="json"),
+                aggregate_type="knowledge.document",
+                aggregate_id=snapshot.document_id,
+                event_type="knowledge.document.published.v1",
+            )
+            evidence.require_fresh()
+        return Publication(
+            document_id=snapshot.document_id,
+            document_version_id=snapshot.version_id,
+            revision=expected + 1,
+        )

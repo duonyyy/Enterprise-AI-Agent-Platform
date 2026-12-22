@@ -34,6 +34,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from jobs_worker.knowledge.index_consumer import IndexConsumer
 from jobs_worker.knowledge.office_consumer import OfficeProcessingConsumer
 from jobs_worker.knowledge.pdf_consumer import PdfProcessingConsumer
 from jobs_worker.knowledge.pdf_ocr_consumer import PdfOcrProcessingConsumer
@@ -114,6 +115,7 @@ type IngestConsumer = (
     | OfficeProcessingConsumer
     | PdfProcessingConsumer
     | PdfOcrProcessingConsumer
+    | IndexConsumer
 )
 
 
@@ -142,6 +144,7 @@ class JobWorker:
         text_processing: TextProcessingConsumer | None = None,
         office_processing: OfficeProcessingConsumer | None = None,
         pdf_ocr_processing: PdfOcrProcessingConsumer | None = None,
+        index_processing: IndexConsumer | None = None,
     ) -> None:
         if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
             raise ValueError("JobWorker requires a PostgreSQL DATABASE_URL")
@@ -185,18 +188,35 @@ class JobWorker:
             or str(pdf_ocr_processing.repository.workspace_id) != self.workspace_id
         ):
             raise ValueError("ocr_worker_scope_mismatch")
+        if index_processing is not None and (
+            str(index_processing.repository.tenant_id) != self.tenant_id
+            or str(index_processing.repository.workspace_id) != self.workspace_id
+        ):
+            raise ValueError("index_worker_scope_mismatch")
         if pdf_processing is not None and pdf_ocr_processing is not None:
             raise ValueError("pdf_worker_routing_ambiguous")
         # Preserve the existing dispatch and shutdown orders explicitly. Each
         # consumer still owns its claim/heartbeat/fence; this is not a queue owner.
         self._ingest_dispatch: tuple[IngestConsumer, ...] = tuple(
             consumer
-            for consumer in (text_processing, office_processing, pdf_ocr_processing, pdf_processing)
+            for consumer in (
+                text_processing,
+                office_processing,
+                pdf_ocr_processing,
+                pdf_processing,
+                index_processing,
+            )
             if consumer is not None
         )
         self._ingest_shutdown: tuple[IngestConsumer, ...] = tuple(
             consumer
-            for consumer in (pdf_processing, text_processing, office_processing, pdf_ocr_processing)
+            for consumer in (
+                index_processing,
+                pdf_processing,
+                text_processing,
+                office_processing,
+                pdf_ocr_processing,
+            )
             if consumer is not None
         )
         self._active_extension_task: asyncio.Task[ExecutionDisposition] | None = None
@@ -210,6 +230,7 @@ class JobWorker:
         text_processing: TextProcessingConsumer | None = None,
         office_processing: OfficeProcessingConsumer | None = None,
         pdf_ocr_processing: PdfOcrProcessingConsumer | None = None,
+        index_processing: IndexConsumer | None = None,
     ) -> JobWorker:
         # Composition boundary: Runtime owns validation; worker imports only its public facade.
         from agent_runtime.execution_api import (
@@ -242,6 +263,11 @@ class JobWorker:
             raise RuntimeError("Office processing requires trusted execution-host resources")
         if not office_enabled:
             office_processing = None
+        index_enabled = parse_bool_env("KNOWLEDGE_INDEX_PROCESSING_ENABLED", default=False)
+        if index_enabled and index_processing is None:
+            raise RuntimeError("Index processing requires trusted host resources")
+        if not index_enabled:
+            index_processing = None
         async_executor: AsyncRunExecutor | None = None
 
         if run_consumer_enabled:
@@ -264,6 +290,7 @@ class JobWorker:
             text_processing=text_processing,
             office_processing=office_processing,
             pdf_ocr_processing=pdf_ocr_processing,
+            index_processing=index_processing,
         )
 
     @property

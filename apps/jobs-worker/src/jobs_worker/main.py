@@ -45,78 +45,93 @@ def main(
 
     logger.info("Starting Background Jobs Worker Engine v2.0 (mode=%s)...", args.mode)
 
-    job_worker = (job_worker_factory or JobWorker.from_environment)() if run_jobs else None
-    if job_worker is not None:
-        logger.info(
-            "JobWorker initialized with ID: %s (run_consumer_enabled=%s)",
-            job_worker.worker_id,
-            job_worker.has_run_executor,
-        )
+    async def run() -> None:
+        from contextlib import AsyncExitStack
 
-    invitation_consumer = InvitationOutboxConsumer.from_environment() if run_invitations else None
-    if invitation_consumer is not None:
-        logger.info(
-            "InvitationOutboxConsumer initialized with ID: %s",
-            invitation_consumer.worker_id,
-        )
+        from jobs_worker.knowledge.composition import worker_resources
 
-    if args.once:
-        if job_worker is not None:
+        async with AsyncExitStack() as resources:
+            job_worker = None
+            if run_jobs:
+                if job_worker_factory is not None:
+                    # Retain explicit host/test injection, on the owning loop.
+                    job_worker = job_worker_factory()
+                    resources.push_async_callback(job_worker.aclose)
+                else:
+                    job_worker = await resources.enter_async_context(worker_resources())
+                logger.info(
+                    "JobWorker initialized with ID: %s (run_consumer_enabled=%s)",
+                    job_worker.worker_id,
+                    job_worker.has_run_executor,
+                )
+            invitation_consumer = (
+                InvitationOutboxConsumer.from_environment() if run_invitations else None
+            )
+            if invitation_consumer is not None:
+                logger.info(
+                    "InvitationOutboxConsumer initialized with ID: %s",
+                    invitation_consumer.worker_id,
+                )
 
-            async def _run_once_jobs() -> None:
+            def stop_workers() -> None:
+                if job_worker is not None:
+                    job_worker.stop()
+                if invitation_consumer is not None:
+                    invitation_consumer.stop()
+
+            shutdown_requested = False
+
+            def handle_shutdown(signum: int, _frame: object) -> None:
+                nonlocal shutdown_requested
+                shutdown_requested = True
+                logger.info("Received termination signal %s, draining workers...", signum)
+                stop_workers()
+
+            previous_handlers = {}
+            for signum in (signal.SIGINT, signal.SIGTERM):
                 try:
-                    await asyncio.to_thread(job_worker.reclaim_expired_leases)
-                    while True:
-                        job = await asyncio.to_thread(job_worker.lease_next_job)
-                        if job is None:
-                            if await job_worker.process_ingest_once():
-                                continue
-                            break
-                        await job_worker.process_job_async(job)
-                finally:
-                    await job_worker.aclose()
-
-            asyncio.run(_run_once_jobs())
-        if invitation_consumer is not None:
-            processed = invitation_consumer.run_once()
-            logger.info("InvitationOutboxConsumer --once processed %d event(s)", processed)
-        return
-
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
-    def handle_shutdown(signum: int, _frame: object) -> None:
-        logger.info("Received termination signal %s, initiating graceful shutdown...", signum)
-        if job_worker is not None:
-            job_worker.stop()
-        if invitation_consumer is not None:
-            invitation_consumer.stop()
-
-    try:
-        signal.signal(signal.SIGINT, handle_shutdown)
-        signal.signal(signal.SIGTERM, handle_shutdown)
-    except (ValueError, AttributeError):
-        pass  # On Windows some signals may not be registerable in child threads
-
-    async def _run_loops() -> None:
-        tasks = []
-        if job_worker is not None:
-            tasks.append(job_worker.run_forever())
-        if invitation_consumer is not None:
-            tasks.append(invitation_consumer.run_forever())
-        try:
-            if tasks:
-                await asyncio.gather(*tasks)
-        finally:
-            if job_worker is not None:
-                await job_worker.aclose()
+                    previous_handlers[signum] = signal.signal(signum, handle_shutdown)
+                except (ValueError, AttributeError):
+                    pass  # Signals are not available outside the process main thread.
+            tasks: list[asyncio.Task[None]] = []
+            try:
+                if args.once:
+                    if job_worker is not None:
+                        await asyncio.to_thread(job_worker.reclaim_expired_leases)
+                        while True:
+                            job = await asyncio.to_thread(job_worker.lease_next_job)
+                            if job is None:
+                                if await job_worker.process_ingest_once():
+                                    continue
+                                break
+                            await job_worker.process_job_async(job)
+                    if invitation_consumer is not None:
+                        processed = invitation_consumer.run_once()
+                        logger.info(
+                            "InvitationOutboxConsumer --once processed %d event(s)", processed
+                        )
+                else:
+                    if job_worker is not None:
+                        tasks.append(asyncio.create_task(job_worker.run_forever()))
+                    if invitation_consumer is not None:
+                        tasks.append(asyncio.create_task(invitation_consumer.run_forever()))
+                    if tasks:
+                        await asyncio.gather(*tasks)
+            except asyncio.CancelledError:
+                if not shutdown_requested:
+                    raise
+            finally:
+                stop_workers()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for signum, handler in previous_handlers.items():
+                    signal.signal(signum, handler)
 
     try:
-        loop.run_until_complete(_run_loops())
+        asyncio.run(run())
     except (KeyboardInterrupt, SystemExit):
         logger.info("Worker stopped by user/system signal")
-    finally:
-        loop.close()
 
 
 if __name__ == "__main__":

@@ -68,6 +68,7 @@ PR_SUITES: dict[str, tuple[str, ...]] = {
 # Explicit inventory: a new test cannot silently enter this manual-only category.
 MANUAL_TESTS = frozenset(
     {
+        "test_knowledge_index_publish_real.py",
         "test_agent_receipt_restore_real_postgres.py",
         "test_e5_embedding.py",
         "test_e5_real_adapter.py",

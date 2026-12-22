@@ -76,7 +76,7 @@ def test_upgrade_preserves_legacy_provenance_and_blocks_ambiguous_jobs(
             ).fetchone() == (0,)
             assert c.execute("SELECT count(*) FROM knowledge.ingestion_jobs").fetchone() == (2,)
     else:
-        assert run_migrations(url, root / "database/migrations") == ["0014", "0015"]
+        assert run_migrations(url, root / "database/migrations") == ["0014", "0015", "0016"]
         with psycopg.connect(url) as c:
             rows = c.execute(
                 "SELECT status,base_id,upload_key,uploader_id,profile_sha256,receipt_phase FROM knowledge.document_versions ORDER BY version"

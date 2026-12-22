@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "profile_path": "/run/eap/knowledge/profile.json",
+  "profile_sha256": "replace-with-approved-canonical-profile-sha256",
+  "grant_key_env": {
+    "knowledge-parse-v1": "KNOWLEDGE_INGEST_KEY_V1"
+  },
+  "model_config_id": "replace-with-active-local-e5-model-config-uuid",
+  "collection": "knowledge_e5_v1",
+  "docker_executable": "/usr/bin/docker",
+  "docker_context": "default",
+  "journal_directory": "/var/lib/eap/knowledge-worker"
+}
