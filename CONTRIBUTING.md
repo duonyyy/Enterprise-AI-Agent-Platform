@@ -93,7 +93,7 @@ dẫn cũ và thêm đường dẫn mới, nên không bỏ sót mã bị chuy�
 | Migration, thư viện dùng chung, contracts, dependency Python, fixture dùng chung, CI hoặc đường dẫn chưa nhận diện | Toàn bộ nhóm integration PR |
 | Chỉ tài liệu hướng dẫn | Bộ nhanh; không khởi động integration hoặc build không liên quan |
 
-Danh mục hiện tại phân loại rõ 32 module integration cho PR và 39 module nghiệm
+Danh mục hiện tại phân loại rõ 32 module integration cho PR và 41 module nghiệm
 thu thủ công. Các bộ parser/OCR, E5 thật, browser E2E và những bộ nghiệm thu
 chuyên biệt về phục hồi/crash/mất ACK được đánh dấu `MANUAL_TESTS` không tự chạy
 trong PR, kể cả khi mở rộng phạm vi PR. Module PR vẫn có thể giữ các ca restart,
@@ -225,6 +225,39 @@ Bộ integration này thuộc Full Acceptance: cần PostgreSQL, Redis, MinIO, Q
 weights E5 thật và các resource parser đã qualify để chạy cả các mẫu định dạng.
 Dùng fixture có ownership marker; test source-loss chỉ xóa object tổng hợp do
 fixture sở hữu. Phần này chưa cung cấp search/answer/UI hoặc physical purge.
+
+## Knowledge search and source access
+
+Apply forward migration `0017_knowledge_query_reservation.sql` through the
+normal migration process before using the new ledger writer. To enable
+retrieval, install `uv sync --locked --package control-api --extra retrieval`
+or build Control with `--build-arg KNOWLEDGE_RETRIEVAL=true`. Provision
+`MODEL_GATEWAY_CONFIG_PATH`, offline `E5_MODEL_SNAPSHOT`, an active local
+E5 route with explicit zero tariff matching the index plan, workspace budget,
+`KNOWLEDGE_QDRANT_URL` and the existing SQL, session Redis and S3 settings.
+Enable `KNOWLEDGE_INTAKE_ENABLED` and `KNOWLEDGE_RETRIEVAL_ENABLED` on Control.
+Default request timeout is 60 seconds. Disable the retrieval flag and drain
+requests to roll back serving without deleting publications or usage.
+
+Under `/v1/workspaces/{workspace_id}/knowledge`, a current reader can
+POST `/bases/{base_id}/search` with `{"query":"nghỉ phép","top_k":5}`.
+Use the exact hit identifiers to GET
+`/document-versions/{document_version_id}/source?chunk_id={chunk_id}`.
+Each hit contains a short snippet, reciprocal rank fusion score and source.
+Treat text as untrusted plain text. Normalized offsets are half-open Unicode
+code point ranges over the full normalized text. Subtract the first span's
+start to locate a native span within the returned chunk. The text digest
+and serialized artifact digest cover different bytes. Keep the complete
+locator list, including optional PDF geometry and Office unit identifiers.
+New searches select current publications. A superseded citation requires
+current read access and a live document on every open.
+
+The synchronous API scans the authorized snapshot in batches. More than
+1024 published documents or 10000 total chunks, a response over 1 MiB,
+or a timeout returns 503. Retry after checking dependency and capacity
+errors. Integrity errors return 409 and require operator investigation.
+An empty authorized published set returns 200 with an empty hits array.
+No calibrated relevance threshold is applied to dense results.
 
 ## Rules
 

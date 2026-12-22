@@ -103,7 +103,7 @@ flowchart TD
 ## 7. Phụ thuộc & Tương tác liên module
 
 - **Triển khai siêu nhẹ:** Hoạt động hoàn toàn bằng các module Python thuần `math`, `random`, `re`, `time`.
-- **Điểm tích hợp điều phối:** Được thiết kế để bọc các lệnh gọi Model Gateway bên trong `application/state_graph.py` và `llm/`.
+- **Luồng hiện hành:** Model Gateway được ghép tại `llm/composition.py` và gọi từ `application/execution/`. Không suy việc các helper reliability đã được nối vào mọi route chỉ từ sự tồn tại của module.
 
 ---
 

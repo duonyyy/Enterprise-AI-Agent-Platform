@@ -32,7 +32,7 @@ class IngestAuthorityDenied(RuntimeError):
 
 
 class SessionAuthorityUnavailable(RuntimeError):
-    """Authoritative store unavailable; never reinterpret as permission."""
+    """A current authority observation is unavailable; never grant permission."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,11 +63,16 @@ class SessionEvidence:
     observed_at: float
 
     def require_fresh(self) -> None:
-        if not 0 <= monotonic() - self.observed_at <= 2 or any(
+        age = monotonic() - self.observed_at
+        if not age >= 0 or any(
             value.tzinfo is None or value.utcoffset() is None
             for value in (self.idle_expires_at, self.absolute_expires_at)
         ):
-            raise IngestAuthorityDenied("session_evidence_stale")
+            raise IngestAuthorityDenied("session_evidence_invalid")
+        if age > 2:
+            # Scheduling or database lock wait can age otherwise valid evidence.
+            # Refuse this operation; a later poll must observe Redis afresh.
+            raise SessionAuthorityUnavailable("session_evidence_stale")
 
 
 class SessionAuthorityPort(Protocol):
@@ -105,7 +110,12 @@ class IngestGrantCipher:
         self, aad: dict[str, JsonValue], parent: SessionEvidence, *, now: datetime
     ) -> IngestEnvelope:
         validate_processing("IngestGrantAAD", aad)
-        parent.require_fresh()
+        try:
+            parent.require_fresh()
+        except SessionAuthorityUnavailable as exc:
+            # Minting a new grant must reject stale caller evidence. The
+            # retryable classification applies to already-admitted work.
+            raise IngestAuthorityDenied("session_evidence_stale") from exc
         if str(parent.binding.user_id) != aad["user_id"]:
             raise IngestAuthorityDenied("ingest_parent_mismatch")
         expiry = min(

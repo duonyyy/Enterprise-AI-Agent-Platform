@@ -23,7 +23,13 @@ class PublicationRepository:
         self.repository = repository
 
     async def _snapshot(
-        self, session: AsyncSession, role: str, actor: Actor, version: UUID
+        self,
+        session: AsyncSession,
+        role: str,
+        actor: Actor,
+        version: UUID,
+        *,
+        reading: bool = False,
     ) -> PublicationSnapshot:
         repo = self.repository
         selector = (
@@ -40,12 +46,14 @@ class PublicationRepository:
         if selector is None:
             raise KnowledgeError("not_found", 404)
         _, actions = await repo.base(session, actor, role, selector["base_id"])
-        if not {"read", "manage"} <= actions:
+        if reading and "read" not in actions:
+            raise KnowledgeError("not_found", 404)
+        if not reading and not {"read", "manage"} <= actions:
             raise KnowledgeError("forbidden", 403)
         document = (
             (
                 await session.execute(
-                    text("""SELECT revision,deleted_at FROM knowledge.documents
+                    text("""SELECT revision,deleted_at,base_id FROM knowledge.documents
             WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id FOR UPDATE"""),
                     {**actor.params(), "id": selector["document_id"]},
                 )
@@ -66,7 +74,15 @@ class PublicationRepository:
         )
         if document is None or document["deleted_at"] is not None or row is None:
             raise KnowledgeError("not_found", 404)
-        if row["status"] not in ("ready", "published") or row["index_proof"] is None:
+        if row["base_id"] != document["base_id"] or row["document_id"] != selector["document_id"]:
+            raise KnowledgeError("not_found", 404)
+        if reading and (
+            row["status"] not in ("published", "superseded") or row["published_at"] is None
+        ):
+            raise KnowledgeError("not_found", 404)
+        if (not reading and row["status"] not in ("ready", "published")) or row[
+            "index_proof"
+        ] is None:
             raise KnowledgeError("version_not_ready", 409)
         plan = IndexPlan.model_validate(row["index_plan"])
         proof = IndexProof.model_validate(row["index_proof"])
@@ -86,7 +102,7 @@ class PublicationRepository:
             )
         ).scalar_one_or_none()
         if model is None:
-            raise KnowledgeError("dependency_unavailable", 409)
+            raise KnowledgeError("dependency_unavailable", 503 if reading else 409)
         rows = (
             (
                 await session.execute(

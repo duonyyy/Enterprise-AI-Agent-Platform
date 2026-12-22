@@ -529,17 +529,19 @@ export default function AgentsPage({
       {/* Page Header */}
       <PageHeader
         title="AI Agents"
-        description="Quản lý vòng đời tác tử AI doanh nghiệp: khởi tạo bản nháp, tinh chỉnh chỉ lệnh Persona, và kiểm soát tương tranh lạc quan."
+        description="Tạo bản nháp, chỉnh sửa hướng dẫn và kiểm tra cấu hình trước khi xuất bản Agent."
         breadcrumbs={[
           { label: "Workspace", href: `/w/${workspaceId}/overview` },
           { label: "AI Agents", isCurrent: true },
         ]}
         badge={
-          <StatusBadge
-            status="DRAFT"
-            customLabel={`${agents.length} AGENTS`}
-            size="sm"
-          />
+          (viewState === "ready" || viewState === "empty" || viewState === "stale") && (
+            <StatusBadge
+              status="DRAFT"
+              customLabel={`${agents.length} AGENTS${nextCursor ? " ĐÃ TẢI" : ""}`}
+              size="sm"
+            />
+          )
         }
         actions={
           <Button
@@ -547,8 +549,8 @@ export default function AgentsPage({
             variant="primary"
             size="md"
             onClick={handleOpenCreateModal}
-            aria-label="Khởi tạo bản nháp Tác tử AI mới (Nhấn C hoặc Alt+N)"
-            title="Khởi tạo bản nháp Tác tử AI mới (Phím tắt: C hoặc Alt+N)"
+            aria-label="Tạo Agent mới (Nhấn C hoặc Alt+N)"
+            title="Tạo Agent mới (Phím tắt: C hoặc Alt+N)"
             leftIcon={
               <svg
                 aria-hidden="true"
@@ -564,7 +566,7 @@ export default function AgentsPage({
               </svg>
             }
           >
-            + Create Agent
+            Tạo Agent
           </Button>
         }
       />
@@ -572,7 +574,7 @@ export default function AgentsPage({
       {/* Stale Banner */}
       {viewState === "stale" && (
         <StaleBanner
-          message="Dữ liệu hiển thị có thể chưa đồng bộ do có sửa đổi phiên bản mới hơn trên máy chủ khác."
+          message="Danh sách có thể đã cũ. Tải lại để xem dữ liệu mới nhất từ máy chủ."
           onRefresh={fetchAgents}
           isRefreshing={isRefreshing}
         />
@@ -609,7 +611,7 @@ export default function AgentsPage({
         requestId={requestId}
         onContactAdmin={() =>
           showToast(
-            "Vui lòng liên hệ với Quản trị viên (Admin hoặc Owner) của Workspace để được cấp vai trò 'agent:read'.",
+            "Liên hệ Owner hoặc Admin của Workspace để kiểm tra quyền xem Agent (agent:read).",
             "info",
           )
         }

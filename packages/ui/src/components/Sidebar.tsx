@@ -245,16 +245,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             <>
               <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <span
-                  style={{
-                    width: "6px",
-                    height: "6px",
-                    borderRadius: "50%",
-                    backgroundColor: "var(--color-success)",
-                  }}
-                  aria-hidden="true"
-                />
-                <span>Control API Online</span>
+                <span>Enterprise Agent Studio</span>
               </div>
               <span style={{ fontFamily: "var(--font-mono)" }}>v2.0.0</span>
             </>

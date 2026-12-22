@@ -19,6 +19,9 @@ dependencies = [
     "rfc8785>=0.1.4",
 ]
 
+[project.optional-dependencies]
+retrieval = ["agent-runtime[retrieval]"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

@@ -336,8 +336,6 @@ export default function WorkspaceConsoleLayout({
             label: "Approval Inbox",
             href: `/w/${currentWorkspaceId}/approvals`,
             icon: <BrandIcon name="nav-approvals" size={18} />,
-            badge: 2,
-            badgeVariant: "warning",
           },
           {
             id: "evaluations",
@@ -397,7 +395,7 @@ export default function WorkspaceConsoleLayout({
             Đang xác thực phiên làm việc...
           </div>
           <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "4px" }}>
-            Kiểm tra chứng thực và quyền truy cập Workspace
+            Đang kiểm tra phiên làm việc và quyền truy cập Workspace
           </div>
         </div>
       </div>
@@ -448,10 +446,10 @@ export default function WorkspaceConsoleLayout({
           </div>
           <div>
             <h2 style={{ fontSize: "18px", fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>
-              Dịch vụ xác thực gián đoạn (503)
+              Chưa xác minh được quyền truy cập
             </h2>
             <p style={{ fontSize: "13px", color: "var(--text-secondary)", marginTop: "8px", lineHeight: 1.5 }}>
-              Không thể kết nối hoặc xác thực phiên làm việc với máy chủ Control API. Dữ liệu chưa thể tải an toàn.
+              Studio chưa xác minh được phiên làm việc và quyền truy cập Workspace. Hãy thử lại hoặc quay về trang đăng nhập.
             </p>
           </div>
           <div style={{ display: "flex", gap: "12px", justifyContent: "center" }}>

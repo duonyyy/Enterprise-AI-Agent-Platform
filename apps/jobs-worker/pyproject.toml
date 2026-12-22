@@ -12,6 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+kafka-pilot = ["confluent-kafka==2.15.0"]
 indexing = ["agent-runtime[retrieval]"]
 text-processing = [
     "markdown-it-py==4.2.0",

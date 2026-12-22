@@ -8,22 +8,21 @@ export default function KnowledgePage({
 }: {
   params: { workspaceId: string };
 }) {
-  const workspaceId = params.workspaceId || "default";
+  const workspaceId = params.workspaceId;
 
   return (
     <div>
       <PageHeader
-        title="Kho Tri thức (Knowledge Explorer)"
-        description="Quản lý tài liệu nguồn, lập chỉ mục vector lai (Hybrid E5 Dense + Sparse BM25) và kiểm soát quyền truy cập tài liệu RAG."
+        title="Knowledge Base"
+        description="Tài liệu nguồn và các phiên bản dùng cho Agent tra cứu."
         breadcrumbs={[
-          { label: "Không gian làm việc", href: `/w/${workspaceId}/overview` },
-          { label: "Kho tri thức", isCurrent: true },
+          { label: "Workspace", href: `/w/${workspaceId}/overview` },
+          { label: "Knowledge Base", isCurrent: true },
         ]}
       />
-
       <EmptyState
-        title="Hợp đồng API Knowledge đang trong lộ trình tích hợp"
-        description="Theo đặc tả SPEC-STUDIO-001 / ST-06, giao thức tải tệp lên và kiểm dịch mã độc (Ingestion Quarantine) đang được triển khai trên backend. Giao diện từ chối tạo dữ liệu giả trước khi API sẵn sàng."
+        title="Chưa kết nối Knowledge Base"
+        description="Studio chưa kết nối luồng tải lên, theo dõi xử lý và công bố tài liệu. Bạn chưa thể quản lý tài liệu tại màn hình này."
       />
     </div>
   );

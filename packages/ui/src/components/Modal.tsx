@@ -145,6 +145,7 @@ export const Modal: React.FC<ModalProps> = ({
         style={{
           width: "100%",
           maxWidth,
+          maxHeight: "calc(100dvh - 32px)",
           backgroundColor: "var(--bg-surface)",
           border: "1px solid var(--border-strong)",
           borderRadius: "var(--radius-lg)",
@@ -158,6 +159,7 @@ export const Modal: React.FC<ModalProps> = ({
         <div
           style={{
             padding: "16px 20px",
+            flexShrink: 0,
             borderBottom: "1px solid var(--border-subtle)",
             display: "flex",
             alignItems: "flex-start",
@@ -214,13 +216,15 @@ export const Modal: React.FC<ModalProps> = ({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "20px" }}>{children}</div>
+        <div style={{ padding: "20px", overflowY: "auto", minHeight: 0 }}>{children}</div>
 
         {/* Footer */}
         {footer && (
           <div
             style={{
               padding: "12px 20px",
+              flexShrink: 0,
+              flexWrap: "wrap",
               backgroundColor: "var(--bg-subtle)",
               borderTop: "1px solid var(--border-subtle)",
               display: "flex",

@@ -38,7 +38,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     name: "Trợ lý Soạn thảo Báo giá & Hợp đồng",
     slug: "document-drafter-pro",
     description:
-      "Tự động phân tích yêu cầu kinh doanh, đối soát điều khoản và soạn thảo dự thảo hợp đồng, báo giá theo chuẩn ISO doanh nghiệp.",
+      "Gợi ý hướng dẫn soạn báo giá và hợp đồng. Bạn cần bổ sung mẫu và quy tắc nghiệp vụ phù hợp.",
     mode: "fixed_plan",
     modelRef: "",
     instructions:
@@ -46,14 +46,14 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     maxSteps: 12,
     maxWallTime: 180,
     maxTokens: 16000,
-    badge: "Fixed Plan • Cần nhập Model Config UUID",
+    badge: "Mẫu hướng dẫn • Cần Model Config UUID",
     iconType: "doc",
   },
   {
     name: "Trợ lý Hỗ trợ Khách hàng & Kỹ thuật",
     slug: "customer-support-assistant",
     description:
-      "Tương tác phản hồi thắc mắc kỹ thuật, tra cứu tri thức sản phẩm và phân loại ticket tự động theo kịch bản chuẩn.",
+      "Gợi ý hướng dẫn trả lời và phân loại yêu cầu hỗ trợ. Mẫu chưa kết nối kho tri thức hoặc hệ thống ticket.",
     mode: "fixed_plan",
     modelRef: "",
     instructions:
@@ -61,14 +61,14 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     maxSteps: 15,
     maxWallTime: 240,
     maxTokens: 24000,
-    badge: "Fixed Plan • Cần nhập Model Config UUID",
+    badge: "Mẫu hướng dẫn • Cần Model Config UUID",
     iconType: "support",
   },
   {
     name: "Chuyên viên Đối soát Dữ liệu Tự động",
     slug: "data-reconciliation-bot",
     description:
-      "Thực thi quy trình đối soát dữ liệu báo cáo tài chính, kiểm toán sai lệch số dư và tổng hợp chỉ số KPI định kỳ.",
+      "Gợi ý hướng dẫn đối chiếu dữ liệu và tổng hợp sai lệch. Mẫu chưa kết nối nguồn dữ liệu tài chính.",
     mode: "fixed_plan",
     modelRef: "",
     instructions:
@@ -76,7 +76,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     maxSteps: 20,
     maxWallTime: 300,
     maxTokens: 32000,
-    badge: "Fixed Plan • Cần nhập Model Config UUID",
+    badge: "Mẫu hướng dẫn • Cần Model Config UUID",
     iconType: "audit",
   },
 ];
@@ -180,7 +180,7 @@ export function AgentStatusPill({
     return (
       <span
         className="agent-status-pill status-archived"
-        title="Tác tử đã bị lưu trữ (Archived) — Không thể chỉnh sửa hoặc xuất bản"
+        title="Agent đã lưu trữ; không thể xuất bản"
       >
         <span className="status-dot dot-archived" />
         <span>Archived</span>
@@ -294,6 +294,7 @@ export function AgentList({
             <div className="agent-identity-info">
               <span className="agent-title-text">{item.display_name}</span>
               <span className="agent-slug-badge">{item.slug}</span>
+              {item.archived_at && <span>Đã lưu trữ; không thể xuất bản.</span>}
             </div>
           </div>
         ),
@@ -350,7 +351,7 @@ export function AgentList({
               title={
                 item.archived_at
                   ? "Tác tử đã bị lưu trữ, không thể xuất bản"
-                  : "Xuất bản phiên bản bất biến (Step 04-C)"
+                  : "Xuất bản phiên bản bất biến"
               }
               aria-label={
                 item.archived_at
@@ -396,7 +397,7 @@ export function AgentList({
                 id="agent-search-input"
                 type="search"
                 className="search-field"
-                placeholder="Tìm tác tử theo tên hoặc định danh slug... (Nhấn / hoặc ⌘K)"
+                placeholder="Tìm theo tên hoặc slug…"
                 value={searchQuery}
                 onChange={(e) => onSetSearchQuery(e.target.value)}
                 aria-label="Tìm kiếm tác tử theo tên hoặc định danh slug"
@@ -437,6 +438,8 @@ export function AgentList({
                 ? `Đang hiển thị ${filteredAgents.length} tác tử đã tải.`
                 : `Đang hiển thị ${filteredAgents.length} trên tổng số ${agents.length} tác tử.`}
             </div>
+
+            {nextCursor && <p style={{ fontSize: "12px", color: "var(--text-secondary)" }}>Tìm kiếm và bộ lọc chỉ áp dụng cho Agent đã tải. Chọn Tải thêm tác tử để kiểm tra các kết quả còn lại.</p>}
 
             {/* Quick Status Dropdown */}
             <label htmlFor="agent-status-filter" className="visually-hidden">
@@ -583,7 +586,7 @@ export function AgentList({
       {viewState === "error" && (
         <ErrorState
           title="Không thể tải danh sách Tác tử AI"
-          message={errorMessage || "Đã xảy ra lỗi khi kết nối tới máy chủ Control Plane."}
+          message={errorMessage || "Chưa tải được danh sách Agent. Tải lại để kiểm tra dữ liệu mới nhất."}
           statusCode={errorStatus}
           requestId={requestId}
           onRetry={onRefresh}
@@ -594,8 +597,8 @@ export function AgentList({
       {viewState === "forbidden" && (
         <ForbiddenState
           title="Truy cập bị từ chối"
-          message="Tài khoản của bạn không có vai trò 'agent:read' trong Không gian làm việc này."
-          onGoBack={onRefresh}
+          message="Bạn không có quyền xem Agent (agent:read) trong Workspace này. Liên hệ Owner hoặc Admin để kiểm tra quyền truy cập."
+          onRetry={onRefresh}
           onContactAdmin={onContactAdmin}
         />
       )}
@@ -604,9 +607,9 @@ export function AgentList({
       {viewState === "empty" && agents.length === 0 && (
         <div className="agents-empty-wrapper">
           <EmptyState
-            title="Chưa có Tác tử AI nào trong không gian này"
-            description="Bắt đầu bằng cách tạo bản nháp tác tử đầu tiên hoặc chọn nhanh một trong các mẫu chuẩn doanh nghiệp dưới đây."
-            actionLabel="+ Khởi tạo Tác tử Mới"
+            title="Chưa có Agent trong Workspace này"
+            description="Tạo bản nháp Agent đầu tiên hoặc dùng một mẫu hướng dẫn bên dưới. Mẫu chưa có kết nối mô hình, Tool hoặc kho tri thức."
+            actionLabel="Tạo bản nháp Agent"
             onAction={onOpenCreate}
           />
 
@@ -614,7 +617,7 @@ export function AgentList({
             <div className="starter-templates-heading">
               <span className="templates-heading-line" />
               <span className="templates-heading-text">
-                GỢI Ý MẪU TÁC TỬ DOANH NGHIỆP CHUẨN
+                MẪU HƯỚNG DẪN CHO AGENT
               </span>
               <span className="templates-heading-line" />
             </div>
@@ -726,6 +729,7 @@ export function AgentList({
                           </div>
                         </div>
 
+                        {isArchived && <p>Đã lưu trữ; không thể xuất bản.</p>}
                         <div className="card-action-footer">
                           <Button
                             variant="outline"

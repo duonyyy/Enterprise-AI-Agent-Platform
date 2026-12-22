@@ -10,7 +10,10 @@ RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuse
     pip install --no-cache-dir "uv==0.11.26"
 
 COPY . /app
-RUN uv sync --frozen --no-dev --package control-api && chown -R appuser:appuser /app
+ARG KNOWLEDGE_RETRIEVAL=false
+RUN if [ "$KNOWLEDGE_RETRIEVAL" = "true" ]; then \
+        uv sync --frozen --no-dev --package control-api --extra retrieval; \
+    else uv sync --frozen --no-dev --package control-api; fi && chown -R appuser:appuser /app
 
 USER appuser
 

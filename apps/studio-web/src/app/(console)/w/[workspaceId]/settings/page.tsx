@@ -425,8 +425,8 @@ export default function SettingsPage({
   return (
     <div style={{ maxWidth: "1020px" }}>
       <PageHeader
-        title="Cài đặt Không gian Làm việc"
-        description="Thông tin định danh workspace thực tế và quản trị phân quyền thành viên theo ranh giới workspace."
+        title="Workspace Settings"
+        description="Xem thông tin Workspace và quản lý quyền truy cập của thành viên."
         breadcrumbs={[
           { label: currentWorkspace.workspace_name || "Không gian làm việc", href: `/w/${workspaceId}/overview` },
           { label: "Cài đặt", isCurrent: true },

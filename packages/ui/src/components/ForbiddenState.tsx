@@ -6,6 +6,7 @@ export interface ForbiddenStateProps {
   message?: string;
   onContactAdmin?: () => void;
   onGoBack?: () => void;
+  onRetry?: () => void;
 }
 
 export const ForbiddenState: React.FC<ForbiddenStateProps> = ({
@@ -13,6 +14,7 @@ export const ForbiddenState: React.FC<ForbiddenStateProps> = ({
   message = "Bạn không có quyền hạn cần thiết để truy cập hoặc thao tác trên danh mục này trong Không gian làm việc hiện tại.",
   onContactAdmin,
   onGoBack,
+  onRetry,
 }) => {
   return (
     <div
@@ -86,6 +88,11 @@ export const ForbiddenState: React.FC<ForbiddenStateProps> = ({
       </p>
 
       <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        {onRetry && (
+          <Button variant="secondary" size="md" onClick={onRetry}>
+            Kiểm tra lại quyền truy cập
+          </Button>
+        )}
         {onGoBack && (
           <Button variant="secondary" size="md" onClick={onGoBack}>
             Quay lại trang trước
@@ -93,7 +100,7 @@ export const ForbiddenState: React.FC<ForbiddenStateProps> = ({
         )}
         {onContactAdmin && (
           <Button variant="outline" size="md" onClick={onContactAdmin}>
-            Liên hệ Quản trị viên
+            Hướng dẫn liên hệ quản trị viên
           </Button>
         )}
       </div>

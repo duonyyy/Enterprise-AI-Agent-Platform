@@ -30,6 +30,7 @@ from platform_common.rls import set_rls_context
 from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jobs_worker.leases import LostJobLeaseError, require_current_lease
@@ -137,9 +138,14 @@ class ProcessingRepository:
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[AsyncSession]:
         async with self.factory() as s, s.begin():
-            await set_rls_context(
-                s, tenant_id=str(self.tenant_id), workspace_id=str(self.workspace_id)
-            )
+            try:
+                # asyncpg may raise a raw socket/timeout exception while
+                # opening the connection for the first statement.
+                await set_rls_context(
+                    s, tenant_id=str(self.tenant_id), workspace_id=str(self.workspace_id)
+                )
+            except (ConnectionError, TimeoutError) as exc:
+                raise OperationalError(None, None, exc) from exc
             await s.execute(text("SET LOCAL statement_timeout='2s'"))
             await s.execute(text("SET LOCAL lock_timeout='1s'"))
             await s.execute(text("SET LOCAL TIME ZONE 'UTC'"))
@@ -346,10 +352,14 @@ class ProcessingRepository:
         async with self.transaction() as s:
             # Share the EXISTING queue coordinator with RUN/reconcile claims.
             # A workspace row lock alone would not serialize their capacity check.
-            await s.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-                {"lock_key": f"run_claim_ws:{self.tenant_id}:{self.workspace_id}"},
-            )
+            acquired = (
+                await s.execute(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                    {"lock_key": f"run_claim_ws:{self.tenant_id}:{self.workspace_id}"},
+                )
+            ).scalar_one()
+            if not acquired:
+                return None
             current = await self._lock_domain(s, before, parent)
             r = current.row
             if (
@@ -440,7 +450,10 @@ class ProcessingRepository:
         condition = (
             "j.status='leased' AND j.leased_until<=clock_timestamp()"
             if expired
-            else "j.status='queued' AND j.available_at<=clock_timestamp()"
+            else """j.status='queued' AND j.available_at<=clock_timestamp()
+                AND (SELECT count(*) FROM runtime.jobs active
+                     WHERE active.tenant_id=j.tenant_id AND active.workspace_id=j.workspace_id
+                       AND active.status='leased' AND active.leased_until>clock_timestamp()) < 2"""
         )
         async with self.transaction() as s:
             values = (

@@ -68,18 +68,18 @@ export function AgentPublishModal({
       onClose={onClose}
       title={
         publishReceipt
-          ? "Chứng nhận Xuất bản Bất biến (Release Certificate)"
+          ? "Đã xuất bản Agent"
           : isPublishing
-          ? "Đang xuất bản Phiên bản Bất biến..."
+          ? "Đang chờ xác nhận xuất bản…"
           : isRecoveredIntent
-          ? "Khôi phục Ý định Xuất bản (Recover Pending Intent)"
-          : "Xuất bản Phiên bản Bất biến (Publish Release)"
+          ? "Kiểm tra yêu cầu xuất bản trước đó"
+          : "Xuất bản phiên bản Agent"
       }
       description={
         publishReceipt
           ? `Tác tử: ${targetAgent.display_name} | Phiên bản v${publishReceipt.version}`
           : isPublishing
-          ? "Đang gửi yêu cầu niêm phong và chờ máy chủ xác nhận giao dịch..."
+          ? "Đang gửi yêu cầu xuất bản và chờ máy chủ xác nhận…"
           : `Tác tử: ${targetAgent.display_name} (${targetAgent.slug})`
       }
       maxWidth="620px"
@@ -106,7 +106,7 @@ export function AgentPublishModal({
               onClick={onClose}
               disabled={isPublishing}
             >
-              Hủy
+              Đóng
             </Button>
             {isRecoveredIntent && (
               <Button
@@ -118,7 +118,7 @@ export function AgentPublishModal({
                 title="Hủy bỏ khôi phục và tạo khóa xuất bản mới cho bản nháp hiện tại"
                 aria-label="Hủy bỏ khôi phục và tạo khóa xuất bản mới cho bản nháp hiện tại"
               >
-                Hủy bỏ & Tạo bản mới
+                Tạo yêu cầu xuất bản mới
               </Button>
             )}
             <Button
@@ -130,12 +130,12 @@ export function AgentPublishModal({
               aria-label={
                 isRecoveredIntent
                   ? "Tiếp tục kiểm tra và khôi phục giao dịch xuất bản"
-                  : "Xác nhận xuất bản phiên bản bất biến RFC 8785"
+                  : "Xuất bản phiên bản Agent"
               }
             >
               {isRecoveredIntent
-                ? "Tiếp tục kiểm tra & Khôi phục (Verify & Recover)"
-                : "Xác nhận Xuất bản (RFC 8785)"}
+                ? "Kiểm tra yêu cầu trước đó"
+                : "Xuất bản phiên bản"}
             </Button>
           </>
         )
@@ -214,7 +214,7 @@ export function AgentPublishModal({
               Đang gửi yêu cầu xuất bản và chờ xác nhận từ máy chủ...
             </div>
             <p role="status" aria-live="polite">
-              Đang chờ máy chủ xác nhận xuất bản. Quá trình xử lý đang diễn ra an toàn.
+              Chưa có xác nhận xuất bản. Hãy chờ phản hồi từ máy chủ.
             </p>
           </div>
         )}
@@ -236,7 +236,7 @@ export function AgentPublishModal({
             </h4>
             <p className="recovery-explanation">
               Yêu cầu xuất bản trước đó có thể đã được lưu trữ trên cơ sở dữ liệu nhưng kết nối mạng bị gián đoạn trước khi nhận được phản hồi.
-              Chọn <strong>Verify & Recover</strong> để thực hiện lại với đúng khóa giao dịch cũ mà không tạo thêm phiên bản thừa.
+              Chọn <strong>Kiểm tra yêu cầu trước đó</strong> để thực hiện lại với đúng khóa giao dịch cũ mà không tạo thêm phiên bản thừa.
             </p>
 
             <div className="recovery-meta-strip">
@@ -270,51 +270,9 @@ export function AgentPublishModal({
         {!isPublishing && !publishReceipt && !isRecoveredIntent && (
           <div className="preflight-release-section">
             <div className="preflight-lead-desc">
-              Quy trình xuất bản tác tử tuân thủ nghiêm ngặt chuẩn kiến trúc:
-              bảo đảm tính bất biến tuyệt đối của AgentSpec, chống thay đổi trái phép (Anti-tamper) và khóa tương tranh nguyên tử.
+              Xuất bản tạo một phiên bản Agent không thể chỉnh sửa. Máy chủ sẽ kiểm tra lại cấu hình và các phụ thuộc.
+              Muốn thay đổi sau đó, hãy sửa bản nháp và xuất bản phiên bản mới.
             </div>
-
-            <ul className="preflight-checklist-grid" role="list" aria-label="Danh sách kiểm tra trước khi phát hành">
-              <li className="checklist-item-card" role="listitem">
-                <div className="check-icon-circle" aria-hidden="true">✓</div>
-                <div className="check-text-group">
-                  <span className="check-title">Manifest Canonicalization (RFC 8785)</span>
-                  <span className="check-desc">
-                    Chuẩn hóa JSON Canonicalization Scheme (JCS) độc lập thứ tự key, tạo digest đồng nhất.
-                  </span>
-                </div>
-              </li>
-
-              <li className="checklist-item-card" role="listitem">
-                <div className="check-icon-circle" aria-hidden="true">✓</div>
-                <div className="check-text-group">
-                  <span className="check-title">Immutable Binding Sealing</span>
-                  <span className="check-desc">
-                    Khóa các liên kết Tools, Skills, và Knowledge Bases trong cùng một transaction.
-                  </span>
-                </div>
-              </li>
-
-              <li className="checklist-item-card" role="listitem">
-                <div className="check-icon-circle" aria-hidden="true">✓</div>
-                <div className="check-text-group">
-                  <span className="check-title">Model Settings Snapshot Freeze</span>
-                  <span className="check-desc">
-                    Đóng băng thông số sinh vào mã băm chứng thực.
-                  </span>
-                </div>
-              </li>
-
-              <li className="checklist-item-card" role="listitem">
-                <div className="check-icon-circle" aria-hidden="true">✓</div>
-                <div className="check-text-group">
-                  <span className="check-title">Idempotency & Replay Protection</span>
-                  <span className="check-desc">
-                    Khóa giao dịch duy nhất ràng buộc theo (tenant_id, workspace_id, operation_key).
-                  </span>
-                </div>
-              </li>
-            </ul>
 
             <div className="preflight-key-box">
               <div className="key-box-row">
@@ -399,7 +357,7 @@ export function AgentPromoteModal({
           ? `Quay lui Phiên bản Tác tử (Rollback to v${targetVersion.version})`
           : `Điều chuyển Phiên bản Tác tử (Promote to ${promoteEnvironment})`
       }
-      description={`Thiết lập con trỏ môi trường CAS cho Tác tử "${agentDisplayName}"`}
+      description={`Chọn phiên bản Agent "${agentDisplayName}" sẽ dùng trong môi trường đích.`}
       maxWidth="580px"
       footer={
         <>

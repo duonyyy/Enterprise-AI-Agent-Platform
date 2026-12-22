@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from typing import Any, TypeVar
 from uuid import UUID
 
-import psycopg
 from platform_common.invitations import (
     INVITATION_AGGREGATE_TYPE,
     INVITATION_CONSUMER_KEY,
@@ -28,8 +27,9 @@ from platform_common.invitations import (
 from pydantic import ValidationError
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
+from jobs_worker.db_errors import extract_sqlstate as _extract_sqlstate
+from jobs_worker.db_errors import is_recoverable_db_error as _is_recoverable_db_error
 from jobs_worker.smtp_adapter import (
     SmtpConfig,
     SmtpSendResult,
@@ -41,53 +41,6 @@ from jobs_worker.smtp_adapter import (
 logger = logging.getLogger("jobs_worker.invitations")
 
 _T = TypeVar("_T")
-
-# Recoverable PostgreSQL concurrency conflicts (Class 40 / 55P03) and transient connection drops.
-# Privilege, RLS (42501), schema/syntax (42xxx), and integrity (23xxx) errors are intentionally excluded.
-_RECOVERABLE_SQLSTATES: frozenset[str] = frozenset(
-    {
-        "40001",  # serialization_failure
-        "40P01",  # deadlock_detected
-        "55P03",  # lock_not_available
-        "57P01",  # admin_shutdown
-        "57P02",  # crash_shutdown
-        "57P03",  # cannot_connect_now
-        "08000",  # connection_exception
-        "08001",  # sqlclient_unable_to_establish_sqlconnection
-        "08003",  # connection_does_not_exist
-        "08004",  # sqlserver_rejected_establishment_of_sqlconnection
-        "08006",  # connection_failure
-        "08007",  # transaction_resolution_unknown
-    }
-)
-
-
-def _extract_sqlstate(exc: BaseException) -> str | None:
-    """Walk SQLAlchemy/DBAPI exception chains to extract a PostgreSQL SQLSTATE code if present."""
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        for candidate in (current, getattr(current, "orig", None)):
-            if candidate is None:
-                continue
-            code = getattr(candidate, "sqlstate", None) or getattr(candidate, "pgcode", None)
-            if isinstance(code, str) and code:
-                return code
-        current = current.__cause__ or current.__context__
-    return None
-
-
-def _is_recoverable_db_error(exc: BaseException) -> bool:
-    """Return True only for classified transient DB concurrency conflicts or connection drops."""
-    if not isinstance(exc, (SQLAlchemyError, psycopg.Error)):
-        return False
-    sqlstate = _extract_sqlstate(exc)
-    if sqlstate is not None:
-        return sqlstate in _RECOVERABLE_SQLSTATES
-    return isinstance(exc, (OperationalError, psycopg.OperationalError)) or bool(
-        getattr(exc, "connection_invalidated", False)
-    )
 
 
 def _normalize_sync_pg_url(url: str) -> str:

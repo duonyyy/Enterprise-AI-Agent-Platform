@@ -95,8 +95,7 @@ assets/
 │
 ├── concepts/                                    # Tư liệu phác thảo, moodboard & concept boards
 │   ├── concept_exploration_chatgpt_01.png       # Khảo sát thẩm mỹ ban đầu
-│   ├── concept_exploration_chatgpt_02.png       # Khảo sát phối màu và bố cục
-│   └── So_do_Harness_Agent_Pastel_Mau_Nuoc.png  # Bản vẽ sơ đồ kiến trúc harness
+│   └── concept_exploration_chatgpt_02.png       # Khảo sát phối màu và bố cục
 │
 ├── screenshots/                                 # Ảnh chụp màn hình kiểm định các pha giao diện
 │   ├── after_mineral_desktop.png                # Console trên desktop màn hình lớn

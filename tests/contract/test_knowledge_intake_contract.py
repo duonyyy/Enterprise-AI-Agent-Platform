@@ -39,8 +39,8 @@ def test_canonical_operations_match_intake_and_approved_publication_routes():
     }
     actual = {(method, r.path): r.operation_id for r in router.routes for method in r.methods}
     assert actual == expected
-    assert len(actual) == 16
-    assert not any(path.endswith(("/search", "/source")) for _, path in actual)
+    assert len(actual) == 18
+    assert sum(path.endswith(("/search", "/source")) for _, path in actual) == 2
     assert len(schema()["$defs"]) == 18
 
 

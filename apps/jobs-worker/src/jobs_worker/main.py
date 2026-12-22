@@ -20,7 +20,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Enterprise Agent Platform background worker.")
     parser.add_argument(
         "--mode",
-        choices=("all", "jobs", "invitations"),
+        choices=("all", "jobs", "invitations", "knowledge-kafka"),
         default=os.environ.get("WORKER_MODE", "all").strip().lower() or "all",
         help="Worker loop mode: 'all', 'jobs', or 'invitations'.",
     )
@@ -36,6 +36,14 @@ def main(
     argv: list[str] | None = None, *, job_worker_factory: Callable[[], JobWorker] | None = None
 ) -> None:
     args = _build_parser().parse_args(argv)
+    if args.mode == "knowledge-kafka":
+        from jobs_worker.knowledge.publication_relay import run_publication_relay
+
+        try:
+            run_publication_relay(once=args.once)
+        except KeyboardInterrupt:
+            logger.info("Knowledge publication relay stopped")
+        return
     invitations_enabled = parse_bool_env("INVITATIONS_ENABLED", default=False)
     run_jobs = args.mode in {"all", "jobs"}
     run_invitations = args.mode == "invitations" or (args.mode == "all" and invitations_enabled)

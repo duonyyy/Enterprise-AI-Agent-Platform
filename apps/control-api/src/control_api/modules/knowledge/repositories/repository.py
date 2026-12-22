@@ -98,9 +98,11 @@ class KnowledgeRepository:
 
     @asynccontextmanager
     async def transaction(
-        self, actor: Actor, *, processing: bool = False
+        self, actor: Actor, *, processing: bool = False, repeatable: bool = False
     ) -> AsyncIterator[tuple[AsyncSession, str]]:
         async with self.factory() as session, session.begin():
+            if repeatable:
+                await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
             await session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
             await set_rls_context(
                 session,

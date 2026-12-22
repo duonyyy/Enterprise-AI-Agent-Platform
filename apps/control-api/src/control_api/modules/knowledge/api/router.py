@@ -7,6 +7,7 @@ from typing import Annotated, cast
 from uuid import UUID, uuid4
 
 from agent_contracts.knowledge_indexing import IndexArtifact, Publication, PublishRequest
+from agent_contracts.knowledge_retrieval import SearchRequest
 from control_api.core.auth import (
     SessionWorkspaceContext,
     get_current_authenticated_user,
@@ -21,9 +22,11 @@ from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError
 from control_api.modules.knowledge.repositories.index_verifier import PublicationIndexVerifier
 from control_api.modules.knowledge.repositories.publication import PublicationRepository
 from control_api.modules.knowledge.repositories.repository import KnowledgeRepository
+from control_api.modules.knowledge.repositories.retrieval import RetrievalRepository
 from control_api.modules.knowledge.repositories.storage import KnowledgeObjects
 from control_api.modules.knowledge.services.intake import IntakeService
 from control_api.modules.knowledge.services.publication import PublicationService
+from control_api.modules.knowledge.services.retrieval import RetrievalService
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -36,7 +39,11 @@ from platform_common.ingest_authority import (
 from platform_common.ingest_sessions import RedisIngestSessionAuthority
 from platform_common.knowledge_index import QdrantVectorIndex
 from platform_common.knowledge_types import RetrievalUnavailable
-from platform_common.object_contracts import RunDataStorageUnavailableError
+from platform_common.object_contracts import (
+    RunDataIntegrityError,
+    RunDataStorageUnavailableError,
+    RunDataValidationError,
+)
 from pydantic import JsonValue
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.requests import ClientDisconnect
@@ -54,11 +61,14 @@ class KnowledgeRoute(APIRoute):
                 if request.method not in ("GET", "HEAD", "OPTIONS"):
                     verify_csrf_or_origin(request)
                 result = await original(request)
+                result.headers["X-Content-Type-Options"] = "nosniff"
                 result.headers["Cache-Control"] = "no-store"
                 result.headers["X-Request-ID"] = request_id
                 return result
             except KnowledgeError as exc:
                 code, status = exc.code, exc.status
+            except (RunDataIntegrityError, RunDataValidationError):
+                code, status = "index_integrity", 409
             except IngestAuthorityDenied:
                 code, status = "authority_denied", 403
             except (
@@ -386,3 +396,65 @@ async def get_receipt(version_id: UUID, ctx: Context, repo: Repo) -> Payload:
 @router.get("/ingestion-jobs/{job_id}", operation_id="get_job")
 async def get_job(job_id: UUID, ctx: Context, repo: Repo) -> Payload:
     return await repo.job(actor(ctx), job_id)
+
+
+_retrievals = asyncio.Semaphore(2)
+
+
+async def retrieval_service(
+    request: Request, repo: Repo, objects: Objects
+) -> AsyncIterator[RetrievalService]:
+    if not settings.knowledge_retrieval_enabled:
+        raise KnowledgeError("backend_unavailable", 503)
+    sessions = RedisIngestSessionAuthority(settings.redis_url)
+    try:
+        yield RetrievalService(
+            RetrievalRepository(repo),
+            objects,
+            sessions,
+            getattr(request.app.state, "knowledge_gateway", None),
+            settings.knowledge_qdrant_url,
+            settings.knowledge_qdrant_api_key.get_secret_value() or None,
+        )
+    finally:
+        await sessions.aclose()
+
+
+@router.post("/bases/{base_id}/search", operation_id="search_knowledge_base")
+async def search_base(
+    base_id: UUID,
+    request: Request,
+    ctx: Context,
+    service: Annotated[RetrievalService, Depends(retrieval_service)],
+) -> JSONResponse:
+    async with asyncio.timeout(settings.knowledge_retrieval_timeout_seconds), _retrievals:
+        if request.query_params:
+            raise KnowledgeError("invalid_request", 422)
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            raise KnowledgeError("invalid_request", 415)
+        data = SearchRequest.model_validate_json(await bounded_body(request, 65536))
+        try:
+            return JSONResponse(await service.search(actor(ctx), base_id, data))
+        except RetrievalUnavailable as exc:
+            if str(exc) in {"qdrant_request_unconfirmed", "retrieval_bm25_dependency_missing"}:
+                raise KnowledgeError("backend_unavailable", 503) from None
+            raise KnowledgeError("index_integrity", 409) from None
+        except (ValueError, TypeError, KeyError):
+            raise KnowledgeError("index_integrity", 409) from None
+
+
+@router.get("/document-versions/{version_id}/source", operation_id="open_knowledge_source")
+async def open_source(
+    version_id: UUID,
+    chunk_id: UUID,
+    request: Request,
+    ctx: Context,
+    service: Annotated[RetrievalService, Depends(retrieval_service)],
+) -> JSONResponse:
+    if len(request.query_params.multi_items()) != 1:
+        raise KnowledgeError("invalid_request", 422)
+    async with asyncio.timeout(settings.knowledge_retrieval_timeout_seconds), _retrievals:
+        try:
+            return JSONResponse(await service.source(actor(ctx), version_id, chunk_id))
+        except (ValueError, TypeError, KeyError):
+            raise KnowledgeError("index_integrity", 409) from None

@@ -30,10 +30,12 @@ from platform_common.execution import (
     ExecutionDispositionType,
     LeaseIdentity,
 )
+from platform_common.ingest_authority import SessionAuthorityUnavailable
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from jobs_worker.db_errors import extract_sqlstate, is_recoverable_db_error
 from jobs_worker.knowledge.index_consumer import IndexConsumer
 from jobs_worker.knowledge.office_consumer import OfficeProcessingConsumer
 from jobs_worker.knowledge.pdf_consumer import PdfProcessingConsumer
@@ -929,17 +931,31 @@ class JobWorker:
         self._running = True
         try:
             while self._running:
-                job = await asyncio.to_thread(self.lease_next_job)
-                if job is None:
-                    if await self.process_ingest_once():
+                try:
+                    job = await asyncio.to_thread(self.lease_next_job)
+                    if job is None:
+                        if await self.process_ingest_once():
+                            continue
+                        await asyncio.to_thread(self.reclaim_expired_leases)
+                except SessionAuthorityUnavailable as exc:
+                    # No session proof means no claim/dispatch. The next poll
+                    # rechecks authority with the durable queue still intact.
+                    logger.warning(
+                        "Ingestion session authority unavailable (%s); deferring poll", str(exc)
+                    )
+                except SQLAlchemyError as exc:
+                    if not is_recoverable_db_error(exc):
+                        raise
+                    logger.warning(
+                        "Database unavailable during queue poll (%s, sqlstate=%s)",
+                        type(exc).__name__,
+                        extract_sqlstate(exc),
+                    )
+                else:
+                    if job is not None:
+                        await self.process_job_async(job)
                         continue
-                    await asyncio.to_thread(self.reclaim_expired_leases)
-                    try:
-                        await asyncio.sleep(poll_interval_seconds)
-                    except asyncio.CancelledError:
-                        break
-                    continue
-                await self.process_job_async(job)
+                await asyncio.sleep(poll_interval_seconds)
         except asyncio.CancelledError:
             pass
         finally:
