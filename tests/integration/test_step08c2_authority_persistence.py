@@ -57,6 +57,7 @@ from tests.integration.test_knowledge_intake import (
     app,
     connections,
     create,
+    headers,
     send,
     settings,
 )
@@ -70,6 +71,113 @@ minio = intake_minio
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_retry_successor_keeps_initial_receipt_and_replays_intent(
+    processing_env, real_counter, pending
+):
+    env = processing_env
+    with connections(env) as (repo, _objects, store, engine):
+        repo.track_writes = True
+
+        async def scenario():
+            sessions = RedisIngestSessionAuthority(env["redis_url"])
+            try:
+                version, job, original = await admitted(env, repo, sessions)
+                processing = owner(env, repo, sessions)
+                storage = ProcessingStorage(
+                    processing, ProcessingObjects(store), real_counter, UnicodeGraphemes()
+                )
+                lease = await processing.claim(job, "initial")
+                assert lease
+                await storage.fail(lease, "backend_unavailable")
+                if pending:
+                    with psycopg.connect(env["db"]["owner_url"]) as connection:
+                        connection.execute(
+                            """UPDATE runtime.jobs SET knowledge_write_token=%s,knowledge_write_epoch=0,
+                            knowledge_write_ref='pending-fixture',knowledge_write_sha256=%s,knowledge_write_size_bytes=1 WHERE id=%s""",
+                            (uuid4(), "a" * 64, job),
+                        )
+                prefix = f"/v1/workspaces/{env['w']}/knowledge"
+                path = f"{prefix}/document-versions/{version}"
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    auth = headers(env)
+                    receipt = await client.get(path + "/receipt", headers=auth)
+                    before = receipt.json()
+                    doc = await client.get(
+                        f"{prefix}/documents/{before['document_id']}", headers=auth
+                    )
+                    intent = {
+                        **auth,
+                        "If-Match": doc.headers["etag"],
+                        "Idempotency-Key": "same-retry-intent-001",
+                    }
+                    response = await client.post(
+                        path + "/ingest", json={"reason": "retry_failed"}, headers=intent
+                    )
+                    if pending:
+                        assert response.status_code == 409, response.text
+                        assert response.json()["detail"]["code"] == "unsafe_retry"
+                        assert (await client.get(path + "/receipt", headers=auth)).json() == before
+                        return
+                    assert response.status_code == 202, response.text
+                    replay = await client.post(
+                        path + "/ingest", json={"reason": "retry_failed"}, headers=intent
+                    )
+                    assert replay.json() == response.json()
+                    conflict = await client.post(
+                        path + "/ingest", json={"reason": "reauthorize_expired"}, headers=intent
+                    )
+                    assert conflict.status_code == 409
+                    assert conflict.json()["detail"]["code"] == "idempotency_hash_conflict"
+                    assert (await client.get(path + "/receipt", headers=auth)).json() == before
+                    assert response.json()["ingestion_job_id"] != before["ingestion_job_id"]
+                with psycopg.connect(env["db"]["owner_url"]) as connection:
+                    successor = connection.execute(
+                        "SELECT runtime_job_id FROM knowledge.ingestion_jobs WHERE id=%s",
+                        (response.json()["ingestion_job_id"],),
+                    ).fetchone()[0]
+                next_lease = await processing.claim(successor, "successor")
+                assert next_lease and await storage.read_original(next_lease) == original
+                with pytest.raises((LostJobLeaseError, IngestAuthorityDenied)):
+                    await processing.barrier(lease)
+                parsed = decode_text(original)
+                artifacts = build_artifacts(
+                    await processing.barrier(next_lease),
+                    next_lease,
+                    parsed,
+                    plan_chunks(parsed, real_counter, UnicodeGraphemes(), ChunkOptions(384, 48)),
+                )
+                await storage.activate(next_lease, artifacts.normalized, artifacts.manifest)
+                index_stage = owner(env, repo, sessions, index_stage=True)
+                index_lease = await index_stage.claim(successor, "index-successor")
+                assert index_lease and index_lease.lease_token != next_lease.lease_token
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    document_path = f"{prefix}/documents/{before['document_id']}"
+                    control = await client.get(document_path, headers=auth)
+                    deleted = await client.delete(
+                        document_path, headers={**auth, "If-Match": control.headers["etag"]}
+                    )
+                    assert deleted.status_code == 200, deleted.text
+                with pytest.raises((LostJobLeaseError, IngestAuthorityDenied)):
+                    await index_stage.barrier(index_lease)
+                with psycopg.connect(env["db"]["owner_url"]) as connection:
+                    stopped = connection.execute(
+                        "SELECT status,closed_reason,lease_token FROM runtime.jobs WHERE id=%s",
+                        (successor,),
+                    ).fetchone()
+                    assert stopped == ("dead", "outcome_unknown", None)
+            finally:
+                await sessions.aclose()
+                await store.aclose()
+                await engine.dispose()
+
+        asyncio.run(scenario())
 
 
 @pytest.fixture(scope="module")

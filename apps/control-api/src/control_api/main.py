@@ -18,6 +18,7 @@ from control_api.modules.agents.api.router import router as agents_router
 from control_api.modules.approvals.router import router as approvals_router
 from control_api.modules.identity.api.router import router as identity_router
 from control_api.modules.identity.models.errors import SessionExpiredError
+from control_api.modules.knowledge.api.retention import router as knowledge_retention_router
 from control_api.modules.knowledge.api.router import router as knowledge_router
 from control_api.modules.mcp.api.router import router as mcp_router
 from control_api.modules.models.api.router import router as models_router
@@ -238,3 +239,4 @@ app.include_router(skills_router)
 app.include_router(mcp_router)
 app.include_router(models_router)
 app.include_router(knowledge_router)
+app.include_router(knowledge_retention_router)

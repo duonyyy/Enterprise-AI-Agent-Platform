@@ -7,6 +7,7 @@ import datetime as dt
 import hashlib
 import hmac
 import logging
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
@@ -266,6 +267,7 @@ class S3SigV4ObjectStore:
         payload: bytes = b"",
         content_type: str | None = None,
         if_none_match: str | None = None,
+        query: str = "",
     ) -> httpx.Response:
         clean_bucket, clean_key = _validate_bucket_and_key(bucket, key)
         client = self._ensure_ready()
@@ -280,11 +282,12 @@ class S3SigV4ObjectStore:
             region=self._region,
             content_type=content_type,
             if_none_match=if_none_match,
+            canonical_query=query,
         )
         try:
             return await client.request(
                 method,
-                f"{self._endpoint}{uri_path}",
+                f"{self._endpoint}{uri_path}" + (f"?{query}" if query else ""),
                 headers=headers,
                 content=payload if payload else None,
             )
@@ -482,3 +485,97 @@ class S3SigV4ObjectStore:
         raise RunDataStorageUnavailableError(
             f"Object storage DELETE failed with status {resp.status_code}"
         )
+
+    async def _knowledge_inventory(self, params: dict[str, str]) -> ET.Element:
+        query = urlencode(sorted(params.items()), quote_via=quote, safe="~")
+        client = self._ensure_ready()
+        path = f"/{quote(self._bucket, safe='-_.~')}"
+        headers = _sign_s3_v4_headers(
+            method="GET",
+            host=self._host,
+            uri_path=path,
+            payload=b"",
+            access_key=self._access_key,
+            secret_key=self._secret_key,
+            region=self._region,
+            canonical_query=query,
+        )
+        try:
+            body = bytearray()
+            async with client.stream(
+                "GET", f"{self._endpoint}{path}?{query}", headers=headers
+            ) as response:
+                if response.status_code != 200:
+                    raise RunDataStorageUnavailableError("Knowledge inventory unavailable")
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > 1_048_576:
+                        raise RunDataStorageUnavailableError("Knowledge inventory exceeds bound")
+            if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
+                raise RunDataStorageUnavailableError("Knowledge inventory XML refused")
+            return ET.fromstring(body)
+        except (httpx.TransportError, ET.ParseError) as error:
+            raise RunDataStorageUnavailableError("Knowledge inventory unavailable") from error
+
+    async def knowledge_bucket_versioning(self) -> str:
+        root = await self._knowledge_inventory({"versioning": ""})
+        if root.tag.rsplit("}", 1)[-1] != "VersioningConfiguration":
+            raise RunDataStorageUnavailableError("Knowledge versioning response invalid")
+        mode = root.findtext("{*}Status") or "Unversioned"
+        if (
+            mode not in {"Enabled", "Suspended", "Unversioned"}
+            or root.findtext("{*}MfaDelete") == "Enabled"
+        ):
+            raise RunDataStorageUnavailableError("Knowledge versioning scope unsupported")
+        return mode
+
+    async def knowledge_object_versions(self, prefix: str) -> tuple[tuple[str, str], ...]:
+        """Inventory one exact Knowledge namespace, including older versions and markers."""
+        if not re.fullmatch(
+            r"tenants/[0-9a-f-]{36}/workspaces/[0-9a-f-]{36}/knowledge/[0-9a-f-]{36}/[0-9a-f-]{36}/",
+            prefix,
+        ):
+            raise RunDataValidationError("Knowledge document prefix invalid")
+        params = {"versions": "", "prefix": prefix, "max-keys": "256", "encoding-type": "url"}
+        entries: set[tuple[str, str]] = set()
+        markers: set[tuple[str, str]] = set()
+        for _ in range(80):
+            root = await self._knowledge_inventory(params)
+            if root.tag.rsplit("}", 1)[-1] != "ListVersionsResult":
+                raise RunDataStorageUnavailableError("Knowledge version listing invalid")
+            for item in (*root.findall("./{*}Version"), *root.findall("./{*}DeleteMarker")):
+                key = unquote(item.findtext("{*}Key") or "")
+                version = item.findtext("{*}VersionId") or ""
+                if (
+                    not key.startswith(prefix)
+                    or not 1 <= len(version) <= 1024
+                    or (key, version) in entries
+                ):
+                    raise RunDataStorageUnavailableError("Knowledge object identity invalid")
+                _validate_bucket_and_key(self._bucket, key)
+                entries.add((key, version))
+            truncated = root.findtext("{*}IsTruncated")
+            if truncated == "false":
+                return tuple(sorted(entries))
+            next_key = unquote(root.findtext("{*}NextKeyMarker") or "")
+            next_version = root.findtext("{*}NextVersionIdMarker") or ""
+            marker = (next_key, next_version)
+            if truncated != "true" or not next_key.startswith(prefix) or marker in markers:
+                raise RunDataStorageUnavailableError("Knowledge version listing cursor invalid")
+            markers.add(marker)
+            params.update({"key-marker": next_key, "version-id-marker": next_version})
+        raise RunDataStorageUnavailableError("Knowledge version inventory exceeds bound")
+
+    async def delete_knowledge_object_version(self, key: str, version: str, *, mode: str) -> None:
+        if not 1 <= len(version) <= 1024 or mode not in {"Enabled", "Suspended", "Unversioned"}:
+            raise RunDataValidationError("Knowledge version identity invalid")
+        if mode == "Unversioned" and version != "null":
+            raise RunDataStorageUnavailableError("Knowledge bucket version changed")
+        query = (
+            ""
+            if mode == "Unversioned"
+            else urlencode({"versionId": version}, quote_via=quote, safe="~")
+        )
+        response = await self._request("DELETE", self._bucket, key, query=query)
+        if response.status_code not in (200, 204, 404):
+            raise RunDataStorageUnavailableError("Knowledge object delete unconfirmed")

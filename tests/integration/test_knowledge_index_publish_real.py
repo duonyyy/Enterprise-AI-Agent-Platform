@@ -8,9 +8,10 @@ import secrets
 import shutil
 import sys
 import time
+from contextlib import AsyncExitStack
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
@@ -75,10 +76,11 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.mark.parametrize(
-    "mode", ["full", "index_only", "revoked", "cli_docx", "cli_pdf_text", "cli_pdf_scan"]
+    "mode",
+    ["full", "index_only", "revoked", "cli_docx", "cli_pdf_text", "cli_pdf_scan", "maintenance"],
 )
 def test_default_cli_composes_real_ingest_without_factory_injection(
-    processing_env, real_counter, qdrant_resource, tmp_path, mode
+    processing_env, real_counter, qdrant_resource, tmp_path, mode, monkeypatch
 ):
     snapshot = provisioned_e5_snapshot()
     if snapshot is None:
@@ -118,6 +120,8 @@ def test_default_cli_composes_real_ingest_without_factory_injection(
         )
     )
     with connections(env) as (repo, _objects, store, engine):
+        if mode == "maintenance":
+            repo.track_writes = True
 
         async def scenario():
             sessions = RedisIngestSessionAuthority(env["redis_url"])
@@ -247,7 +251,7 @@ def test_default_cli_composes_real_ingest_without_factory_injection(
                     "KNOWLEDGE_QDRANT_URL": url,
                     "KNOWLEDGE_QDRANT_API_KEY": "",
                     "KNOWLEDGE_TEXT_PROCESSING_ENABLED": "true"
-                    if mode in {"full", "revoked"}
+                    if mode in {"full", "revoked", "maintenance"}
                     else "false",
                     "KNOWLEDGE_OFFICE_PROCESSING_ENABLED": "true"
                     if mode == "cli_docx"
@@ -338,6 +342,101 @@ def test_default_cli_composes_real_ingest_without_factory_injection(
                         "cli_pdf_scan": "HOLD-2026-018",
                     }.get(mode, "CLI thật")
                     assert marker in text
+                if mode == "maintenance":
+                    from psycopg import sql
+                    from sqlalchemy.engine import make_url
+
+                    monkeypatch.setattr(settings, "knowledge_rebuild_enabled", True)
+                    prefix = f"/v1/workspaces/{env['w']}/knowledge"
+                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                        document, point = conn.execute(
+                            """SELECT v.document_id,r.point_id FROM knowledge.document_versions v
+                            JOIN knowledge.chunks c ON c.document_version_id=v.id JOIN knowledge.vector_refs r ON r.chunk_id=c.id
+                            WHERE v.id=%s LIMIT 1""",
+                            (version,),
+                        ).fetchone()
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://fixture"
+                    ) as client:
+                        current = await client.get(
+                            f"{prefix}/documents/{document}", headers=headers(env)
+                        )
+                        (
+                            await asyncio.to_thread(
+                                httpx.post,
+                                f"{url}/collections/{collection}/points/delete?wait=true",
+                                json={"points": [str(point)]},
+                                timeout=10,
+                                trust_env=False,
+                            )
+                        ).raise_for_status()
+                        admitted_rebuild = await client.post(
+                            f"{prefix}/document-versions/{version}/rebuild-index",
+                            json={},
+                            headers={
+                                **headers(env),
+                                "If-Match": current.headers["etag"],
+                                "Idempotency-Key": "cli-rebuild-fixture-001",
+                            },
+                        )
+                        assert admitted_rebuild.status_code == 202, admitted_rebuild.text
+                        child_env.update(
+                            KNOWLEDGE_TEXT_PROCESSING_ENABLED="false",
+                            KNOWLEDGE_INDEX_PROCESSING_ENABLED="false",
+                            KNOWLEDGE_REBUILD_ENABLED="true",
+                        )
+                        await launch()
+                        op = await client.get(
+                            f"{prefix}/maintenance/operations/{admitted_rebuild.json()['operation_id']}",
+                            headers=headers(env),
+                        )
+                        assert op.json()["status"] == "done", op.text
+                        deleted = await client.delete(
+                            f"{prefix}/documents/{document}",
+                            headers={**headers(env), "If-Match": current.headers["etag"]},
+                        )
+                        assert deleted.status_code == 200, deleted.text
+                    login = "cli_purge_" + uuid4().hex[:10]
+                    password = secrets.token_hex(24)
+                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                        conn.execute(
+                            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                                sql.Identifier(login), sql.Literal(password)
+                            )
+                        )
+                        conn.execute(
+                            sql.SQL("GRANT platform_knowledge_purge TO {}").format(
+                                sql.Identifier(login)
+                            )
+                        )
+                        conn.execute(
+                            "UPDATE knowledge.documents SET deleted_at=clock_timestamp()-interval '721 hours' WHERE id=%s",
+                            (document,),
+                        )
+                        conn.execute(
+                            "INSERT INTO governance.retention_policies(tenant_id,workspace_id,data_class,retention_days,legal_hold) VALUES(%s,%s,'knowledge_content',30,false)",
+                            (env["t"], env["w"]),
+                        )
+                    purge_url = make_url(child_env["DATABASE_URL"]).set(
+                        username=login, password=password
+                    )
+                    child_env.update(
+                        KNOWLEDGE_REBUILD_ENABLED="false",
+                        KNOWLEDGE_PURGE_ENABLED="true",
+                        KNOWLEDGE_PURGE_DATABASE_URL=purge_url.render_as_string(
+                            hide_password=False
+                        ),
+                    )
+                    await launch()
+                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                        assert conn.execute(
+                            "SELECT purged_at IS NOT NULL FROM knowledge.documents WHERE id=%s",
+                            (document,),
+                        ).fetchone() == (True,)
+                        assert conn.execute(
+                            "SELECT count(*) FROM ops.model_usage WHERE job_id=%s", (job,)
+                        ).fetchone() == (1,)
+                    return
                 if mode.startswith("cli_"):
                     return
                 await launch()  # A fresh default process must not recompute a finished job.
@@ -390,6 +489,23 @@ def qdrant_resource():
         "happy",
         "kafka_publication",
         "retrieval",
+        "document_lifecycle",
+        "rebuild_missing",
+        "rebuild_conflict",
+        "rebuild_extra",
+        "rebuild_revoke",
+        "rebuild_ack",
+        "rebuild_restart",
+        "purge_owned",
+        "purge_restart",
+        "purge_ack",
+        "purge_versioned",
+        "purge_late_writer",
+        "purge_missing_policy",
+        "purge_foreign",
+        "purge_foreign_point",
+        "purge_continuation",
+        "studio_browser",
         "large_corpus",
         "markdown",
         "docx",
@@ -430,6 +546,8 @@ def qdrant_resource():
 def test_real_c_handoff_to_index_review_and_publish(
     processing_env, real_counter, qdrant_resource, tmp_path, monkeypatch, case, request
 ):
+    if case == "studio_browser" and not os.environ.get("STEP08F_BROWSER_EVIDENCE"):
+        pytest.skip("Set STEP08F_BROWSER_EVIDENCE to run the opt-in Studio browser case")
     snapshot = provisioned_e5_snapshot()
     if snapshot is None:
         pytest.skip("NOT_RUN: provision pinned E5 weights offline")
@@ -437,16 +555,66 @@ def test_real_c_handoff_to_index_review_and_publish(
 
     torch.set_num_threads(2)
     env = processing_env
+    if case.startswith(("purge_", "rebuild_")) or case == "studio_browser":
+        monkeypatch.setattr(settings, "knowledge_purge_tracking_enabled", True)
     kafka = (
         request.getfixturevalue("publication_kafka_broker") if case == "kafka_publication" else None
     )
     with connections(env) as (repo, _objects, store, engine):
+        if case.startswith(("purge_", "rebuild_")) or case == "studio_browser":
+            repo.track_writes = True
 
         async def scenario():
             sessions = RedisIngestSessionAuthority(env["redis_url"])
             worker = None
+            browser_stack = AsyncExitStack()
             try:
-                if case in {"docx", "pptx", "pdf_text", "pdf_scan"}:
+                if case == "studio_browser":
+                    from control_api.modules.knowledge.models.processing import ProcessingAdmission
+
+                    from tests.helpers.knowledge_studio_browser import studio_knowledge_browser
+                    from tests.integration import test_step08c2_text_worker as parser
+                    from tests.integration.test_knowledge_intake import create
+
+                    parser.text_env.__wrapped__(env)
+                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                        conn.execute(
+                            "UPDATE iam.workspaces SET name='Fixture B' WHERE tenant_id=%s AND id=%s",
+                            (env["t"], env["other_w"]),
+                        )
+                    repo.processing = ProcessingAdmission(
+                        canonical_intake(env["profile"]), "fixture-key-ref", env["cipher"], sessions
+                    )
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://test"
+                    ) as client:
+                        browser_base = await create(client, env)
+                    browser_text = "Quy định nghỉ phép\n\nGửi đơn cho quản lý.\n"
+                    browser = await browser_stack.enter_async_context(
+                        studio_knowledge_browser(
+                            app, env, repo, browser_base["id"], browser_text, tmp_path, monkeypatch
+                        )
+                    )
+                    receipt = await browser("upload")
+                    version = UUID(str(receipt["document_version_id"]))
+                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                        job = conn.execute(
+                            "SELECT runtime_job_id FROM knowledge.ingestion_jobs WHERE document_version_id=%s",
+                            (version,),
+                        ).fetchone()[0]
+                    _, _, parser_consumer = parser.composed(
+                        env, repo, store, sessions, real_counter, tmp_path / "browser-parse.json"
+                    )
+                    try:
+                        assert await parser_consumer.run_once("studio-browser-parse")
+                    finally:
+                        await parser_consumer.aclose()
+                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                        expected_preview = conn.execute(
+                            "SELECT content FROM knowledge.chunks WHERE document_version_id=%s ORDER BY ordinal LIMIT 1",
+                            (version,),
+                        ).fetchone()[0]
+                elif case in {"docx", "pptx", "pdf_text", "pdf_scan"}:
                     if case in {"docx", "pptx"}:
                         from tests.fixtures.step08c3.office_gold import gold
                         from tests.integration import test_step08c3_office_worker as parser
@@ -932,6 +1100,47 @@ def test_real_c_handoff_to_index_review_and_publish(
                             (version,),
                         ).fetchone()[0]
                     search_path = f"/v1/workspaces/{env['w']}/knowledge/bases/{search_base}/search"
+                    if case == "studio_browser":
+                        document_id = receipt["document_id"]
+                        from jobs_worker.knowledge.maintenance import KnowledgeMaintenance
+
+                        monkeypatch.setattr(settings, "knowledge_rebuild_enabled", True)
+                        maintenance = KnowledgeMaintenance(
+                            repo.factory,
+                            env["t"],
+                            env["w"],
+                            env["cipher"],
+                            sessions,
+                            ProcessingObjects(store),
+                            QdrantVectorIndex(url=url, collection=collection),
+                        )
+                        monkeypatch.setattr(worker, "_knowledge_maintenance", maintenance)
+
+                        async def poll_maintenance():
+                            while True:
+                                await worker.process_ingest_once()
+                                await asyncio.sleep(0.1)
+
+                        maintenance_task = asyncio.create_task(poll_maintenance())
+                        try:
+                            published = await browser(
+                                "publish",
+                                f"?base={search_base}&document={document_id}&version={version}",
+                            )
+                        finally:
+                            maintenance_task.cancel()
+                            await asyncio.gather(maintenance_task, return_exceptions=True)
+                        assert published["document_version_id"] == str(version)
+                        with psycopg.connect(env["db"]["owner_url"]) as conn:
+                            assert conn.execute(
+                                "SELECT status FROM knowledge.document_versions WHERE id=%s",
+                                (version,),
+                            ).fetchone() == ("published",)
+                            assert conn.execute(
+                                "SELECT count(*) FROM knowledge.document_versions WHERE base_id=%s",
+                                (search_base,),
+                            ).fetchone() == (1,)
+                        return
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=app), base_url="http://test"
                     ) as client:
@@ -1110,6 +1319,607 @@ def test_real_c_handoff_to_index_review_and_publish(
                             json={},
                             headers={**headers(env), "If-Match": preview.headers["etag"]},
                         )
+                        if case.startswith("purge_"):
+                            from jobs_worker.knowledge.purge import KnowledgePurge
+                            from psycopg import sql
+                            from sqlalchemy.engine import make_url
+                            from sqlalchemy.ext.asyncio import (
+                                async_sessionmaker,
+                                create_async_engine,
+                            )
+
+                            assert published.status_code == 200, published.text
+                            document = published.json()["document_id"]
+                            root = f"/v1/workspaces/{env['w']}/knowledge/documents/{document}"
+                            current = await client.get(root + "/lifecycle", headers=headers(env))
+                            deleted = await client.delete(
+                                root, headers={**headers(env), "If-Match": current.headers["etag"]}
+                            )
+                            assert deleted.status_code == 200, deleted.text
+                            login = "purge_fixture_" + uuid4().hex[:12]
+                            password = secrets.token_hex(24)
+                            with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                conn.execute(
+                                    sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                                        sql.Identifier(login), sql.Literal(password)
+                                    )
+                                )
+                                conn.execute(
+                                    sql.SQL("GRANT platform_knowledge_purge TO {}").format(
+                                        sql.Identifier(login)
+                                    )
+                                )
+                                conn.execute(
+                                    """
+                                    UPDATE knowledge.documents SET deleted_at=clock_timestamp()-interval '721 hours'
+                                    WHERE id=%s
+                                """,
+                                    (document,),
+                                )
+                                if case != "purge_missing_policy":
+                                    conn.execute(
+                                        """
+                                        INSERT INTO governance.retention_policies(tenant_id,workspace_id,data_class,retention_days,legal_hold)
+                                        VALUES(%s,%s,'knowledge_content',30,true)
+                                    """,
+                                        (env["t"], env["w"]),
+                                    )
+                            info = psycopg.conninfo.conninfo_to_dict(env["db"]["app_url"])
+                            purge_engine = create_async_engine(
+                                make_url(
+                                    f"postgresql+asyncpg://127.0.0.1:{info['port']}/{info['dbname']}"
+                                ).set(username=login, password=password),
+                                connect_args={
+                                    "server_settings": {"role": "platform_knowledge_purge"}
+                                },
+                            )
+                            purger = KnowledgePurge(
+                                async_sessionmaker(purge_engine, expire_on_commit=False),
+                                env["t"],
+                                env["w"],
+                                store,
+                                QdrantVectorIndex(url=url, collection=collection),
+                            )
+                            # Use authoritative base UUID rather than assuming environment shape.
+                            with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                base_id = conn.execute(
+                                    "SELECT base_id FROM knowledge.documents WHERE id=%s",
+                                    (document,),
+                                ).fetchone()[0]
+                            prefix = f"tenants/{env['t']}/workspaces/{env['w']}/knowledge/{base_id}/{document}/"
+                            canary_key = (
+                                prefix.replace(str(document), str(uuid4()))
+                                + str(version)
+                                + "/foreign.txt"
+                            )
+                            await store.put_immutable_object(
+                                bucket=store.default_bucket,
+                                key=canary_key,
+                                data=b"foreign canary",
+                                expected_sha256=digest(b"foreign canary"),
+                            )
+                            from platform_common.knowledge_types import (
+                                KnowledgeChunk,
+                                RetrievalScope,
+                            )
+
+                            canary_vector = [1.0] + [0.0] * 383
+                            vector_canaries = [
+                                KnowledgeChunk(
+                                    RetrievalScope(env["t"], env["w"]),
+                                    base_id,
+                                    uuid4(),
+                                    uuid4(),
+                                    uuid4(),
+                                    "same-scope canary",
+                                ),
+                                KnowledgeChunk(
+                                    RetrievalScope(uuid4(), uuid4()),
+                                    uuid4(),
+                                    uuid4(),
+                                    uuid4(),
+                                    uuid4(),
+                                    "foreign-scope canary",
+                                ),
+                            ]
+                            for canary in vector_canaries:
+                                await asyncio.to_thread(
+                                    purger.index.upsert_verified, canary, canary_vector
+                                )
+                            original_delete = store.delete_knowledge_object_version
+                            try:
+                                assert not await purger.run_once("owned-purge")
+                                with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                    conn.execute(
+                                        """
+                                      UPDATE governance.retention_policies SET legal_hold=false,revision=revision+1
+                                      WHERE tenant_id=%s AND workspace_id=%s AND data_class='knowledge_content'
+                                    """,
+                                        (env["t"], env["w"]),
+                                    )
+                                if case == "purge_missing_policy":
+                                    assert not await purger.run_once("owned-purge")
+                                    assert await store.knowledge_object_versions(prefix)
+                                    return
+                                if case == "purge_late_writer":
+                                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                        conn.execute(
+                                            """UPDATE runtime.jobs SET knowledge_write_token=%s,knowledge_write_epoch=0,
+                                            knowledge_write_ref='late-fixture',knowledge_write_sha256=%s,knowledge_write_size_bytes=1
+                                            WHERE id=(SELECT runtime_job_id FROM knowledge.ingestion_jobs WHERE document_version_id=%s LIMIT 1)""",
+                                            (uuid4(), "a" * 64, version),
+                                        )
+                                    assert not await purger.run_once("owned-purge")
+                                    await store.put_immutable_object(
+                                        bucket=store.default_bucket,
+                                        key=prefix + str(version) + "/late.txt",
+                                        data=b"late",
+                                        expected_sha256=digest(b"late"),
+                                    )
+                                    assert not await purger.run_once("owned-purge")
+                                    assert await store.knowledge_object_versions(prefix)
+                                    return
+                                if case == "purge_foreign_point":
+                                    unexpected = KnowledgeChunk(
+                                        RetrievalScope(env["t"], env["w"]),
+                                        base_id,
+                                        UUID(document),
+                                        uuid4(),
+                                        uuid4(),
+                                        "unknown-version canary",
+                                    )
+                                    await asyncio.to_thread(
+                                        purger.index.upsert_verified, unexpected, canary_vector
+                                    )
+                                    assert not await purger.run_once("owned-purge")
+                                    assert await asyncio.to_thread(
+                                        purger.index.verify_points, [unexpected], [canary_vector]
+                                    )
+                                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                        assert conn.execute(
+                                            "SELECT purge_claim_id FROM knowledge.documents WHERE id=%s",
+                                            (document,),
+                                        ).fetchone() == (None,)
+                                    return
+                                if case == "purge_foreign":
+                                    foreign_key = prefix + str(uuid4()) + "/foreign.txt"
+                                    await store.put_immutable_object(
+                                        bucket=store.default_bucket,
+                                        key=foreign_key,
+                                        data=b"foreign",
+                                        expected_sha256=digest(b"foreign"),
+                                    )
+                                    assert not await purger.run_once("owned-purge")
+                                    assert await store.head_object(
+                                        bucket=store.default_bucket, key=foreign_key
+                                    )
+                                    return
+                                if case == "purge_versioned":
+                                    from platform_common.object_store import _sign_s3_v4_headers
+
+                                    payload = b'<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>'
+                                    path = "/" + store.default_bucket
+                                    signed = _sign_s3_v4_headers(
+                                        method="PUT",
+                                        host=store._host,
+                                        uri_path=path,
+                                        payload=payload,
+                                        access_key=store._access_key,
+                                        secret_key=store._secret_key,
+                                        region=store._region,
+                                        canonical_query="versioning=",
+                                    )
+                                    response = await store._ensure_ready().put(
+                                        store._endpoint + path + "?versioning=",
+                                        content=payload,
+                                        headers=signed,
+                                    )
+                                    response.raise_for_status()
+                                    assert await store.knowledge_bucket_versioning() == "Enabled"
+                                    orphan = prefix + str(version) + "/versioned-orphan.txt"
+                                    for content in (b"old", b"new"):
+                                        (
+                                            await store._request(
+                                                "PUT", store.default_bucket, orphan, payload=content
+                                            )
+                                        ).raise_for_status()
+                                    await store.delete_object(
+                                        bucket=store.default_bucket, key=orphan
+                                    )
+                                    assert (
+                                        len(
+                                            [
+                                                v
+                                                for v in await store.knowledge_object_versions(
+                                                    prefix
+                                                )
+                                                if v[0] == orphan
+                                            ]
+                                        )
+                                        == 3
+                                    )
+                                # The ordinary app identity cannot mutate purge content or claims.
+                                with psycopg.connect(env["db"]["app_url"]) as conn:
+                                    conn.execute(
+                                        "SELECT set_config('app.tenant_id',%s,false),set_config('app.workspace_id',%s,false)",
+                                        (str(env["t"]), str(env["w"])),
+                                    )
+                                    for statement in (
+                                        "DELETE FROM knowledge.chunks WHERE document_version_id=%s",
+                                        "UPDATE knowledge.documents SET purge_claim_id=gen_random_uuid() WHERE id=%s",
+                                    ):
+                                        with pytest.raises(psycopg.Error), conn.transaction():
+                                            conn.execute(
+                                                statement,
+                                                (
+                                                    version
+                                                    if statement.startswith("DELETE")
+                                                    else document,
+                                                ),
+                                            )
+                                assert await purger.run_once("owned-purge")
+                                policy_path = f"/v1/workspaces/{env['w']}/governance/retention-policies/knowledge_content"
+                                policy = await client.get(policy_path, headers=headers(env))
+                                hold = await client.put(
+                                    policy_path,
+                                    json={"legal_hold": True, "change_ref": str(uuid4())},
+                                    headers={**headers(env), "If-Match": policy.headers["etag"]},
+                                )
+                                assert hold.status_code == 409, hold.text
+                                if case in {"purge_restart", "purge_continuation"}:
+                                    leased = await purger._claim("crashed-fixture")
+                                    assert leased is not None
+                                    # Commit one exact deletion, lose the process before progress/finish.
+                                    inventory = await store.knowledge_object_versions(prefix)
+                                    await original_delete(
+                                        *inventory[0],
+                                        mode=await store.knowledge_bucket_versioning(),
+                                    )
+                                    from sqlalchemy import text as sql_text
+
+                                    async with purger.transaction() as session:
+                                        await session.execute(
+                                            sql_text(
+                                                "UPDATE runtime.jobs SET leased_until=clock_timestamp()-interval '1 second' WHERE id=:id"
+                                            ),
+                                            {"id": leased["id"]},
+                                        )
+                                        if case == "purge_continuation":
+                                            await session.execute(
+                                                sql_text(
+                                                    "UPDATE runtime.jobs SET attempt=max_attempts WHERE id=:id"
+                                                ),
+                                                {"id": leased["id"]},
+                                            )
+                                    await purger.aclose()
+                                    purger = KnowledgePurge(
+                                        async_sessionmaker(purge_engine, expire_on_commit=False),
+                                        env["t"],
+                                        env["w"],
+                                        store,
+                                        QdrantVectorIndex(url=url, collection=collection),
+                                    )
+                                    if case == "purge_continuation":
+                                        assert not await purger.run_once("exhausted-fixture")
+                                        continuation = await purger.continue_claim(UUID(document))
+                                        with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                            assert conn.execute(
+                                                "SELECT status FROM runtime.jobs WHERE id=%s",
+                                                (leased["id"],),
+                                            ).fetchone() == ("dead",)
+                                            assert conn.execute(
+                                                "SELECT knowledge_claim_id FROM runtime.jobs WHERE id=%s",
+                                                (continuation,),
+                                            ).fetchone() == (leased["knowledge_claim_id"],)
+                                if case == "purge_ack":
+                                    lost_ack = False
+
+                                    async def delete_without_ack(key, version_id, *, mode):
+                                        nonlocal lost_ack
+                                        await original_delete(key, version_id, mode=mode)
+                                        if not lost_ack:
+                                            lost_ack = True
+                                            from platform_common.object_contracts import (
+                                                RunDataStorageUnavailableError,
+                                            )
+
+                                            raise RunDataStorageUnavailableError("fixture_lost_ack")
+
+                                    monkeypatch.setattr(
+                                        store, "delete_knowledge_object_version", delete_without_ack
+                                    )
+                                    assert await purger.run_once("lost-ack-fixture")
+                                    from sqlalchemy import text as sql_text
+
+                                    async with purger.transaction() as session:
+                                        await session.execute(
+                                            sql_text(
+                                                "UPDATE runtime.jobs SET available_at=clock_timestamp() WHERE knowledge_operation_kind='purge' AND status='queued'"
+                                            )
+                                        )
+                                assert await purger.run_once("owned-purge")
+                                assert await store.head_object(
+                                    bucket=store.default_bucket, key=canary_key
+                                )
+                                assert not await store.knowledge_object_versions(prefix)
+                                for canary in vector_canaries:
+                                    assert await asyncio.to_thread(
+                                        purger.index.verify_points, [canary], [canary_vector]
+                                    )
+                                life = await client.get(root + "/lifecycle", headers=headers(env))
+                                assert life.json()["state"] == "purged", life.text
+                                with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                    assert conn.execute(
+                                        "SELECT count(*) FROM knowledge.chunks WHERE document_version_id=%s",
+                                        (version,),
+                                    ).fetchone() == (0,)
+                                    assert conn.execute(
+                                        "SELECT upload_metadata,receipt_phase FROM knowledge.document_versions WHERE id=%s",
+                                        (version,),
+                                    ).fetchone() == ({}, "accepted")
+                            finally:
+                                await purger.aclose()
+                                await purge_engine.dispose()
+                            return
+                        if case.startswith("rebuild_"):
+                            from jobs_worker.knowledge.maintenance import KnowledgeMaintenance
+
+                            assert published.status_code == 200, published.text
+                            monkeypatch.setattr(settings, "knowledge_rebuild_enabled", True)
+                            document = published.json()["document_id"]
+                            document_path = (
+                                f"/v1/workspaces/{env['w']}/knowledge/documents/{document}"
+                            )
+                            control = await client.get(document_path, headers=headers(env))
+                            request_headers = {
+                                **headers(env),
+                                "If-Match": control.headers["etag"],
+                                "Idempotency-Key": "fixture-rebuild-0001",
+                            }
+                            with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                point_id = conn.execute(
+                                    """
+                                    SELECT r.point_id FROM knowledge.vector_refs r JOIN knowledge.chunks c ON c.id=r.chunk_id
+                                    WHERE c.document_version_id=%s ORDER BY c.ordinal LIMIT 1
+                                """,
+                                    (version,),
+                                ).fetchone()[0]
+                            existing = await asyncio.to_thread(
+                                httpx.post,
+                                f"{url}/collections/{collection}/points",
+                                json={
+                                    "ids": [str(point_id)],
+                                    "with_payload": True,
+                                    "with_vector": True,
+                                },
+                                timeout=10,
+                                trust_env=False,
+                            )
+                            existing.raise_for_status()
+                            point = existing.json()["result"][0]
+                            lost = await asyncio.to_thread(
+                                httpx.post,
+                                f"{url}/collections/{collection}/points/delete?wait=true",
+                                json={"points": [str(point_id)]},
+                                timeout=10,
+                                trust_env=False,
+                            )
+                            lost.raise_for_status()
+                            if case in {"rebuild_conflict", "rebuild_extra"}:
+                                if case == "rebuild_conflict":
+                                    point["payload"]["tenant_id"] = str(uuid4())
+                                else:
+                                    point["id"] = str(uuid4())
+                                response = await asyncio.to_thread(
+                                    httpx.put,
+                                    f"{url}/collections/{collection}/points?wait=true",
+                                    json={"points": [point]},
+                                    timeout=10,
+                                    trust_env=False,
+                                )
+                                response.raise_for_status()
+                            admission = await client.post(
+                                base + "/rebuild-index", json={}, headers=request_headers
+                            )
+                            assert admission.status_code == 202, admission.text
+                            replay = await client.post(
+                                base + "/rebuild-index", json={}, headers=request_headers
+                            )
+                            assert replay.json() == admission.json()
+                            different = await client.post(
+                                base + "/rebuild-index",
+                                json={},
+                                headers={
+                                    **request_headers,
+                                    "Idempotency-Key": "fixture-rebuild-0002",
+                                },
+                            )
+                            assert different.status_code == 409, different.text
+                            conflict = await client.post(
+                                base + "/rebuild-index",
+                                json={},
+                                headers={**request_headers, "If-Match": '"r999999"'},
+                            )
+                            assert conflict.status_code == 409, conflict.text
+                            if case == "rebuild_revoke":
+                                with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                    conn.execute(
+                                        "DELETE FROM knowledge.base_grants WHERE tenant_id=%s AND workspace_id=%s AND permission='manage'",
+                                        (env["t"], env["w"]),
+                                    )
+                            maintenance = KnowledgeMaintenance(
+                                repo.factory,
+                                env["t"],
+                                env["w"],
+                                env["cipher"],
+                                sessions,
+                                ProcessingObjects(store),
+                                QdrantVectorIndex(url=url, collection=collection),
+                            )
+                            try:
+                                if case == "rebuild_restart":
+                                    leased = await maintenance._claim("crashed-rebuild")
+                                    assert leased is not None
+                                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                        conn.execute(
+                                            "UPDATE runtime.jobs SET leased_until=clock_timestamp()-interval '1 second' WHERE id=%s",
+                                            (leased["id"],),
+                                        )
+                                    await maintenance.aclose()
+                                    maintenance = KnowledgeMaintenance(
+                                        repo.factory,
+                                        env["t"],
+                                        env["w"],
+                                        env["cipher"],
+                                        sessions,
+                                        ProcessingObjects(store),
+                                        QdrantVectorIndex(url=url, collection=collection),
+                                    )
+                                if case == "rebuild_ack":
+                                    upsert = maintenance.index.upsert_verified
+                                    lost_once = False
+
+                                    def lose_vector_ack(chunk, vector):
+                                        nonlocal lost_once
+                                        upsert(chunk, vector)
+                                        if not lost_once:
+                                            lost_once = True
+                                            raise RetrievalUnavailable("qdrant_request_unconfirmed")
+
+                                    monkeypatch.setattr(
+                                        maintenance.index, "upsert_verified", lose_vector_ack
+                                    )
+                                    assert await maintenance.run_once("lost-ack-rebuild")
+                                    with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                        conn.execute(
+                                            "UPDATE runtime.jobs SET available_at=clock_timestamp() WHERE id=%s",
+                                            (admission.json()["operation_id"],),
+                                        )
+                                assert await maintenance.run_once("fixture-rebuild")
+                            finally:
+                                await maintenance.aclose()
+                            operation = admission.json()["operation_id"]
+                            receipt = await client.get(
+                                f"/v1/workspaces/{env['w']}/knowledge/maintenance/operations/{operation}",
+                                headers=headers(env),
+                            )
+                            if case in {"rebuild_conflict", "rebuild_extra", "rebuild_revoke"}:
+                                with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                    state = conn.execute(
+                                        "SELECT status,knowledge_error_code FROM runtime.jobs WHERE id=%s",
+                                        (operation,),
+                                    ).fetchone()
+                                assert state == (
+                                    "dead",
+                                    "authority_denied"
+                                    if case == "rebuild_revoke"
+                                    else "index_integrity",
+                                ), state
+                                if case != "rebuild_revoke":
+                                    unchanged = await asyncio.to_thread(
+                                        httpx.post,
+                                        f"{url}/collections/{collection}/points",
+                                        json={
+                                            "ids": [point["id"]],
+                                            "with_payload": True,
+                                            "with_vector": True,
+                                        },
+                                        timeout=10,
+                                        trust_env=False,
+                                    )
+                                    assert unchanged.json()["result"][0] == point
+                                return
+                            assert receipt.json()["status"] == "done", receipt.text
+                            result = await client.post(
+                                search_path, json={"query": "nghỉ phép"}, headers=headers(env)
+                            )
+                            assert result.status_code == 200 and result.json()["hits"], result.text
+                            after = await client.get(document_path, headers=headers(env))
+                            assert after.json() == control.json()
+                            return
+                        if case == "document_lifecycle":
+                            assert published.status_code == 200, published.text
+                            document = published.json()["document_id"]
+                            root = f"/v1/workspaces/{env['w']}/knowledge/documents/{document}"
+                            history = await client.get(root + "/versions", headers=headers(env))
+                            assert history.status_code == 200, history.text
+                            assert history.json()["serving_version_id"] == str(version)
+                            assert (
+                                history.json()["items"][0]["latest_ingestion_job"]["status"]
+                                == "succeeded"
+                            )
+                            source = (
+                                base + "/source?chunk_id=" + preview.json()["chunks"][0]["chunk_id"]
+                            )
+                            stale = await client.delete(
+                                root, headers={**headers(env), "If-Match": preview.headers["etag"]}
+                            )
+                            assert stale.status_code == 412, stale.text
+                            denied = await client.delete(
+                                root,
+                                headers={
+                                    **headers(env, "admin"),
+                                    "If-Match": history.headers["etag"],
+                                },
+                            )
+                            assert denied.status_code == 404, denied.text
+                            deleted = await client.delete(
+                                root, headers={**headers(env), "If-Match": history.headers["etag"]}
+                            )
+                            assert deleted.status_code == 200, deleted.text
+                            assert deleted.json()["state"] == "deleted"
+                            assert (
+                                await client.get(source, headers=headers(env))
+                            ).status_code == 404
+                            assert (
+                                await client.get(root + "/versions", headers=headers(env))
+                            ).status_code == 404
+                            restored = await client.post(
+                                root + "/restore",
+                                json={},
+                                headers={**headers(env), "If-Match": deleted.headers["etag"]},
+                            )
+                            assert restored.status_code == 200, restored.text
+                            assert restored.json()["publication_suspended"] is True
+                            after = await client.get(root + "/versions", headers=headers(env))
+                            assert after.json()["published_version_id"] == str(version)
+                            assert after.json()["serving_version_id"] is None
+                            assert (
+                                await client.get(source, headers=headers(env))
+                            ).status_code == 404
+                            review = await client.get(base + "/preview", headers=headers(env))
+                            assert review.status_code == 200, review.text
+                            republished = await client.post(
+                                base + "/publish",
+                                json={},
+                                headers={**headers(env), "If-Match": review.headers["etag"]},
+                            )
+                            assert republished.status_code == 200, republished.text
+                            assert (
+                                await client.get(source, headers=headers(env))
+                            ).status_code == 200
+                            current = await client.get(root + "/lifecycle", headers=headers(env))
+                            deleted_again = await client.delete(
+                                root, headers={**headers(env), "If-Match": current.headers["etag"]}
+                            )
+                            assert deleted_again.status_code == 200, deleted_again.text
+                            with psycopg.connect(env["db"]["owner_url"]) as conn:
+                                conn.execute(
+                                    """UPDATE knowledge.documents SET deleted_at=clock_timestamp()-interval '720 hours'
+                                       WHERE tenant_id=%s AND workspace_id=%s AND id=%s""",
+                                    (env["t"], env["w"], document),
+                                )
+                            expired = await client.post(
+                                root + "/restore",
+                                json={},
+                                headers={**headers(env), "If-Match": deleted_again.headers["etag"]},
+                            )
+                            assert expired.status_code == 409, expired.text
+                            assert expired.json()["detail"]["code"] == "restore_unavailable"
+                            assert (
+                                await client.get(source, headers=headers(env))
+                            ).status_code == 404
+                            return
                         if case in {
                             "missing_point",
                             "missing_original",
@@ -1249,8 +2059,6 @@ def test_real_c_handoff_to_index_review_and_publish(
                         )
                         assert stale.status_code == 412, stale.text
                     if case == "new_version":
-                        from uuid import UUID
-
                         from tests.integration.test_knowledge_intake import send
 
                         with psycopg.connect(env["db"]["owner_url"]) as conn:
@@ -1374,11 +2182,14 @@ def test_real_c_handoff_to_index_review_and_publish(
                             == 0
                         )
             finally:
-                if worker is not None:
-                    await worker.aclose()
-                await sessions.aclose()
-                await store.aclose()
-                await engine.dispose()
+                try:
+                    await browser_stack.aclose()
+                finally:
+                    if worker is not None:
+                        await worker.aclose()
+                    await sessions.aclose()
+                    await store.aclose()
+                    await engine.dispose()
 
         asyncio.run(scenario())
 

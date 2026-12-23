@@ -17,6 +17,7 @@ from control_api.modules.knowledge.models.contracts import (
     KnowledgeRepositoryPort,
     ObjectPort,
     Payload,
+    Reservation,
     SessionCheck,
 )
 from platform_common.object_contracts import (
@@ -32,6 +33,18 @@ class IntakeService:
     def __init__(self, repository: KnowledgeRepositoryPort, objects: ObjectPort) -> None:
         self.repository = repository
         self.objects = objects
+
+    async def _put(
+        self, actor: Actor, reservation: Reservation, key: str, value: bytes, mime: str
+    ) -> None:
+        async with self.repository.upload_write(
+            actor,
+            reservation,
+            key,
+            hashlib.sha256(value).hexdigest(),
+            len(value),
+        ):
+            await self.objects.put(key, value, mime)
 
     async def upload(
         self,
@@ -85,14 +98,14 @@ class IntakeService:
                     inspect_bytes(original, metadata)
                 except RunDataNotFoundError:
                     # Exact key absence, same immutable identity. Late original PUT is harmless.
-                    await self.objects.put(r.original_key, data, mime)
+                    await self._put(actor, r, r.original_key, data, mime)
             else:
-                await self.objects.put(r.original_key, data, mime)
+                await self._put(actor, r, r.original_key, data, mime)
             intake = canonical(r.snapshot)
             intake_hash = hashlib.sha256(intake).hexdigest()
             prefix = r.original_key.split("/original/", 1)[0]
             intake_key = prefix + "/intake/" + intake_hash + ".json"
-            await self.objects.put(intake_key, intake, "application/json")
+            await self._put(actor, r, intake_key, intake, "application/json")
             payload: Payload = {
                 k: r.snapshot[k]
                 for k in (
@@ -120,7 +133,7 @@ class IntakeService:
             payload_bytes = canonical(payload)
             payload_hash = hashlib.sha256(payload_bytes).hexdigest()
             payload_key = prefix + "/job/" + payload_hash + ".json"
-            await self.objects.put(payload_key, payload_bytes, "application/json")
+            await self._put(actor, r, payload_key, payload_bytes, "application/json")
             if payload["schema_version"] == "2.0":
                 # Confirm the full v2 set before issuing authority. Keep the
                 # existing flag-off/v1 I/O path unchanged.

@@ -36,6 +36,16 @@ class PublicationSnapshot:
     manifest: SourcePointer
     original: SourcePointer
     normalized: SourcePointer
+    deletion_epoch: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RestoreSnapshot:
+    document_id: UUID
+    revision: int
+    epoch: int
+    indexed: tuple[PublicationSnapshot, ...]
+    pending_sources: tuple[SourcePointer, ...]
 
 
 class PublicationPort(Protocol):
@@ -43,6 +53,16 @@ class PublicationPort(Protocol):
     async def publish(
         self, snapshot: PublicationSnapshot, expected: int, evidence: SessionEvidence
     ) -> Publication: ...
+    async def inspect_restore(
+        self, actor: Actor, document: UUID, expected: int
+    ) -> RestoreSnapshot: ...
+    async def restore(
+        self,
+        actor: Actor,
+        snapshot: RestoreSnapshot,
+        evidence: SessionEvidence,
+        verified_at: float,
+    ) -> Payload: ...
 
 
 class IndexObjectsPort(Protocol):

@@ -227,7 +227,10 @@ class IndexConsumer:
                 except RetrievalUnavailable as exc:
                     if str(exc) != "qdrant_index_missing_or_stale":
                         raise
-                    await _index_io(partial(self.index.upsert_verified, chunk, vector))
+                    async with self.repository.remote_write(
+                        lease, chunk.point_id, vector_digest(vector), 384 * 4
+                    ):
+                        await _index_io(partial(self.index.upsert_verified, chunk, vector))
                 vectors.append(
                     IndexedVector(
                         point=IndexedPoint(
@@ -253,7 +256,8 @@ class IndexConsumer:
         )
         raw = canonical_intake(artifact.model_dump(mode="json"))
         ref = pointer(snapshot.prefix + "/index/" + plan.sha256, raw)
-        await self.objects.put(ref.key, raw)
+        async with self.repository.remote_write(lease, ref.key, ref.sha256, ref.size_bytes):
+            await self.objects.put(ref.key, raw)
         if await self.objects.get(ref.key, ref.sha256, ref.size_bytes) != raw:
             raise ProcessingIntegrityError("index_artifact_readback_mismatch")
         try:

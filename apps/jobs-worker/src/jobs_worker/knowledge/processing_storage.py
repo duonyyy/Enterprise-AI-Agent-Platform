@@ -113,9 +113,9 @@ class ProcessingStorage:
                 UUID(str(r["base_id"])),
                 UUID(str(r["document_id"])),
                 UUID(str(r["document_version_id"])),
-                UUID(str(r["runtime_job_id"])),
-                UUID(str(r["ingestion_job_id"])),
-                UUID(str(r["user_id"])),
+                UUID(str(r["intake_runtime_job_id"])),
+                UUID(str(r["initial_ingestion_job_id"])),
+                UUID(str(r["uploader_id"])),
                 str(r["checksum_sha256"]).strip(),
                 str(r["profile_sha256"]),
                 str(r["intake_sha256"]),
@@ -224,7 +224,8 @@ class ProcessingStorage:
             objects.insert(0, (pointer(prefix, checked.native), checked.native))
         for ref, data in objects:
             await self.repository.barrier(lease)
-            await self.objects.put(ref.key, data)
+            async with self.repository.remote_write(lease, ref.key, ref.sha256, ref.size_bytes):
+                await self.objects.put(ref.key, data)
             readback = await self.objects.get(ref.key, ref.sha256, ref.size_bytes)
             if readback != data:
                 raise ProcessingIntegrityError("processing_readback_mismatch")
@@ -475,7 +476,10 @@ class ProcessingStorage:
             # current authority, unlike the content-free denial diagnostic.
             await self.repository.barrier(lease)
             native_ref = pointer(attempt_prefix(snapshot, lease), native)
-            await self.objects.put(native_ref.key, native)
+            async with self.repository.remote_write(
+                lease, native_ref.key, native_ref.sha256, native_ref.size_bytes, diagnostics=True
+            ):
+                await self.objects.put(native_ref.key, native)
             if (
                 await self.objects.get(native_ref.key, native_ref.sha256, native_ref.size_bytes)
                 != native
@@ -492,7 +496,10 @@ class ProcessingStorage:
         # positive content grant, permits recording the observed denial.
         async with self.repository.transaction() as s:
             await self.repository._fence(s, lease)
-        await self.objects.put(ref.key, raw)
+        async with self.repository.remote_write(
+            lease, ref.key, ref.sha256, ref.size_bytes, diagnostics=True
+        ):
+            await self.objects.put(ref.key, raw)
         if await self.objects.get(ref.key, ref.sha256, ref.size_bytes) != raw:
             raise ProcessingIntegrityError("processing_error_readback")
         await self.repository.fail(

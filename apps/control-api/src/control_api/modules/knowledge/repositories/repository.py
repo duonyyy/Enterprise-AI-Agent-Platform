@@ -10,6 +10,7 @@ from uuid import UUID, uuid4, uuid5
 from agent_contracts.knowledge_intake import canonical_intake
 from agent_contracts.knowledge_processing import parse_processing, validate_processing
 from control_api.core.audit import AuditEventWrite, write_audit_event
+from control_api.modules.knowledge.api.cursors import binding, decode, encode
 from control_api.modules.knowledge.dto.validation import canonical, validate
 from control_api.modules.knowledge.models.contracts import (
     AcceptanceUnconfirmedError,
@@ -34,6 +35,20 @@ SCOPE = "tenant_id=:tenant_id AND workspace_id=:workspace_id"
 
 def timestamp(value: object) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else None
+
+
+def job_diagnostics(status: str, manifest: object, error_code: str | None) -> Payload:
+    return {
+        "stage": "queued"
+        if status == "queued"
+        else (
+            ("chunk" if manifest is not None else "parse") if status == "running" else "terminal"
+        ),
+        "error_code": {
+            "integrity_mismatch": "corrupt_document",
+            "outcome_unknown": "unsafe_retry",
+        }.get(error_code or "", error_code),
+    }
 
 
 def receipt_view(row: Row) -> Payload:
@@ -66,11 +81,84 @@ class KnowledgeRepository:
         processing: ProcessingAdmission | None = None,
         pdf_processing: ProcessingAdmission | None = None,
         office_processing: ProcessingAdmission | None = None,
+        *,
+        track_writes: bool = False,
     ) -> None:
         self.factory = factory
         self.processing = processing
         self.pdf_processing = pdf_processing
         self.office_processing = office_processing
+        self.track_writes = track_writes
+
+    @asynccontextmanager
+    async def upload_write(
+        self,
+        actor: Actor,
+        reservation: Reservation,
+        key: str,
+        sha256: str,
+        size: int,
+    ) -> AsyncIterator[None]:
+        if not reservation.track_writes:
+            yield
+            return
+        token = uuid4()
+        params = {
+            **actor.params(),
+            "version": reservation.version_id,
+            "reservation": reservation.token,
+            "token": token,
+            "ref": key,
+            "hash": sha256,
+            "size": size,
+        }
+        async with self.transaction(actor) as (session, role):
+            doc, actions = await self.locked_document(session, actor, role, reservation.document_id)
+            if doc["deleted_at"] is not None or "write" not in actions:
+                raise KnowledgeError("authority_denied", 403)
+            row = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT knowledge_write_tracked FROM knowledge.document_versions WHERE
+                  tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:version
+                  AND reservation_token=:reservation AND uploader_id=:user_id
+                  AND receipt_phase IN ('reserved','unknown')
+                  AND reservation_until>clock_timestamp() FOR UPDATE
+            """),
+                        params,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise KnowledgeError("lease_lost", 409)
+            tracked = bool(row["knowledge_write_tracked"])
+            if tracked:
+                await session.execute(
+                    text("""
+                    UPDATE knowledge.document_versions SET
+                        knowledge_write_unconfirmed=knowledge_write_unconfirmed OR knowledge_write_token IS NOT NULL,
+                        knowledge_write_token=:token,knowledge_write_epoch=:epoch,
+                        knowledge_write_ref=:ref,knowledge_write_sha256=:hash,knowledge_write_size_bytes=:size
+                    WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:version
+                """),
+                    {**params, "epoch": doc["deletion_epoch"]},
+                )
+        yield
+        if tracked:
+            async with self.transaction(actor) as (session, role):
+                await self.locked_document(session, actor, role, reservation.document_id)
+                await session.execute(
+                    text("""
+                    UPDATE knowledge.document_versions SET knowledge_write_token=NULL,knowledge_write_epoch=NULL,
+                        knowledge_write_ref=NULL,knowledge_write_sha256=NULL,knowledge_write_size_bytes=NULL
+                    WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:version
+                      AND knowledge_write_token=:token
+                """),
+                    params,
+                )
 
     async def record_denied(self, actor: Actor, code: str) -> None:
         # A previously authenticated actor can lose membership during admission.
@@ -625,11 +713,11 @@ class KnowledgeRepository:
                     (tenant_id,workspace_id,id,document_id,base_id,version,object_key,checksum_sha256,
                      upload_key,request_sha256,uploader_id,upload_metadata,admission_plan,profile_sha256,
                      format_profile_id,file_size_bytes,receipt_phase,reservation_token,reservation_until,
-                     intake_contract_version,processing_profile,processing_profile_sha256)
+                     intake_contract_version,processing_profile,processing_profile_sha256,knowledge_write_tracked)
                     VALUES(:tenant_id,:workspace_id,:id,:document_id,:base_id,:version,:object_key,:checksum,
                      :key,:request_hash,:user_id,CAST(:metadata AS jsonb),CAST(:plan AS jsonb),:profile_hash,
                      :profile_id,:size,'reserved',:token,clock_timestamp()+interval '15 minutes',
-                     :contract_version,CAST(:processing_profile AS jsonb),:processing_profile_hash) RETURNING *,clock_timestamp() AS db_now"""),
+                     :contract_version,CAST(:processing_profile AS jsonb),:processing_profile_hash,:track_writes) RETURNING *,clock_timestamp() AS db_now"""),
                             {
                                 **p,
                                 "id": version_id,
@@ -642,6 +730,7 @@ class KnowledgeRepository:
                                 "plan": canonical(plan).decode(),
                                 "profile_hash": profile_hash,
                                 "profile_id": plan["plan_id"],
+                                "track_writes": self.track_writes,
                                 "size": metadata["size_bytes"],
                                 "token": uuid4(),
                                 "contract_version": "2.0"
@@ -713,6 +802,7 @@ class KnowledgeRepository:
             receipt_view(row),
             acquired,
             reconcile,
+            bool(row.get("knowledge_write_tracked")),
         )
 
     async def finalize(
@@ -1127,6 +1217,291 @@ class KnowledgeRepository:
             if row["deleted_at"] and "manage" not in actions:
                 raise KnowledgeError("not_found", 404)
             return self.control_view(row)
+
+    async def locked_document(
+        self, session: AsyncSession, actor: Actor, role: str, document_id: UUID
+    ) -> tuple[Row, set[str]]:
+        params = {**actor.params(), "document_id": document_id}
+        scope = " FROM knowledge.documents WHERE " + SCOPE + " AND id=:document_id"
+        base_id = (
+            await session.execute(text("SELECT base_id" + scope), params)
+        ).scalar_one_or_none()
+        if base_id is None:
+            raise KnowledgeError("not_found", 404)
+        _, actions = await self.base(session, actor, role, base_id)
+        row = (
+            (await session.execute(text("SELECT *" + scope + " FOR UPDATE"), params))
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise KnowledgeError("not_found", 404)
+        return row, actions
+
+    @staticmethod
+    def lifecycle_view(row: Row, now: datetime) -> Payload:
+        deleted = cast(datetime | None, row["deleted_at"])
+        deadline = deleted + timedelta(hours=720) if deleted else None
+        state = "active"
+        if deleted is not None:
+            state = "deleted"
+        if row["purge_claim_id"] is not None:
+            state = "purge_claimed"
+        if row["purged_at"] is not None:
+            state = "purged"
+        result: Payload = {
+            "document_id": str(row["id"]),
+            "base_id": str(row["base_id"]),
+            "revision": int(row["revision"]),
+            "deleted_at": timestamp(deleted),
+            "restore_until": timestamp(deadline),
+            "purged_at": timestamp(row["purged_at"]),
+            "publication_suspended": bool(row["publication_suspended"]),
+            "state": state,
+            "restore_eligible_by_time": bool(state == "deleted" and deadline and now < deadline),
+        }
+        validate("KnowledgeLifecycle", result)
+        return result
+
+    async def lifecycle(self, actor: Actor, document_id: UUID) -> Payload:
+        async with self.transaction(actor) as (session, role):
+            document, actions = await self.locked_document(session, actor, role, document_id)
+            if "manage" not in actions:
+                raise KnowledgeError("forbidden", 403)
+            now = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            return self.lifecycle_view(document, now)
+
+    async def record_lifecycle(
+        self, session: AsyncSession, actor: Actor, row: Row, action: str
+    ) -> None:
+        event_type = f"knowledge.document.{action}"
+        await self.audit(session, actor, event_type, row["id"])
+        payload: Payload = {
+            "schema_version": "1.0",
+            "tenant_id": str(actor.tenant_id),
+            "workspace_id": str(actor.workspace_id),
+            "document_id": str(row["id"]),
+            "revision": int(row["revision"]),
+            "deletion_epoch": int(row["deletion_epoch"]),
+            "action": action,
+        }
+        validate("KnowledgeLifecycleEvent", payload)
+        await PostgresOutboxEventBus(self.factory).publish_in_transaction(
+            session,
+            event_type,
+            f"{actor.tenant_id}:{actor.workspace_id}",
+            payload,
+            aggregate_type="knowledge.document",
+            aggregate_id=row["id"],
+            event_type=f"{event_type}.v1",
+        )
+
+    async def delete_document(self, actor: Actor, document_id: UUID, expected: int) -> Payload:
+        async with self.transaction(actor) as (session, role):
+            doc, actions = await self.locked_document(session, actor, role, document_id)
+            if "manage" not in actions:
+                raise KnowledgeError("forbidden", 403)
+            self.cas(doc, expected)
+            now = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            if doc["deleted_at"] is not None:
+                return self.lifecycle_view(doc, now)
+            params = {**actor.params(), "document_id": document_id, "now": now}
+            versions = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT id, status FROM knowledge.document_versions
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND document_id=:document_id
+                ORDER BY id FOR UPDATE
+            """),
+                        params,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            params["versions"] = [version["id"] for version in versions]
+            jobs = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT id,runtime_job_id FROM knowledge.ingestion_jobs
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id
+                  AND document_version_id=ANY(CAST(:versions AS uuid[])) AND status IN ('queued','running')
+                ORDER BY id FOR UPDATE
+            """),
+                        params,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            params["jobs"] = [job["id"] for job in jobs]
+            params["runtime"] = [
+                job["runtime_job_id"] for job in jobs if job["runtime_job_id"] is not None
+            ]
+            await session.execute(
+                text("""
+                SELECT id FROM runtime.jobs WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id
+                  AND id=ANY(CAST(:runtime AS uuid[])) ORDER BY id FOR UPDATE
+            """),
+                params,
+            )
+            params["suspend"] = any(version["status"] == "published" for version in versions)
+            updated = (
+                (
+                    await session.execute(
+                        text("""
+                UPDATE knowledge.documents SET deleted_at=:now, revision=revision+1,
+                  deletion_epoch=deletion_epoch+1, publication_suspended=publication_suspended OR :suspend
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:document_id
+                RETURNING *
+            """),
+                        params,
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            await session.execute(
+                text("""
+                UPDATE knowledge.document_versions SET status='failed'
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id
+                  AND id=ANY(CAST(:versions AS uuid[])) AND status IN ('draft','ingesting')
+                  AND id IN (SELECT document_version_id FROM knowledge.ingestion_jobs
+                      WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id
+                        AND id=ANY(CAST(:jobs AS uuid[])))
+            """),
+                params,
+            )
+            await session.execute(
+                text("""
+                UPDATE knowledge.ingestion_jobs SET status='failed',error_code='document_deleted',finished_at=:now
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=ANY(CAST(:jobs AS uuid[]))
+            """),
+                params,
+            )
+            await session.execute(
+                text("""
+                UPDATE runtime.jobs SET status='dead',leased_by=NULL,leased_until=NULL,lease_token=NULL,
+                     closed_reason=CASE WHEN attempt>0 THEN 'outcome_unknown' ELSE 'authority_denied' END
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id
+                  AND id=ANY(CAST(:runtime AS uuid[])) AND status IN ('queued','leased')
+            """),
+                params,
+            )
+            await self.record_lifecycle(session, actor, updated, "deleted")
+            return self.lifecycle_view(updated, now)
+
+    async def versions(
+        self, actor: Actor, document_id: UUID, limit: int, cursor: str | None, secret: str
+    ) -> Payload:
+        async with self.transaction(actor) as (session, role):
+            doc, actions = await self.locked_document(session, actor, role, document_id)
+            if doc["deleted_at"] is not None:
+                raise KnowledgeError("not_found", 404)
+            if not {"read", "manage"} & actions:
+                raise KnowledgeError("forbidden", 403)
+            manage = "manage" in actions
+            scope = binding(
+                actor, f"versions:{doc['base_id']}:{document_id}:{','.join(sorted(actions))}"
+            )
+            position = decode(secret, scope, cursor)
+            revision = int(doc["revision"])
+            before_version = None
+            before_id = None
+            if position:
+                page_revision, before = position[0].split(":")
+                if int(page_revision) != revision:
+                    raise KnowledgeError("stale_version", 409)
+                before_version, before_id = int(before), UUID(position[1])
+            params = {
+                **actor.params(),
+                "document_id": document_id,
+                "limit": limit + 1,
+                "manage": manage,
+                "write": "write" in actions,
+                "before": before_version,
+                "before_id": before_id,
+            }
+            published = (
+                await session.execute(
+                    text(
+                        "SELECT id FROM knowledge.document_versions WHERE "
+                        + SCOPE
+                        + " AND document_id=:document_id AND status='published'"
+                    ),
+                    params,
+                )
+            ).scalar_one_or_none()
+            rows = (
+                (
+                    await session.execute(
+                        text("""
+                    SELECT v.id, v.version, v.status, v.created_at, v.published_at, v.parse_manifest_ref,
+                           j.id AS job_id, j.status AS job_status, j.attempt, j.error_code, j.finished_at
+                    FROM knowledge.document_versions v
+                    LEFT JOIN knowledge.ingestion_jobs j ON
+                        (j.tenant_id,j.workspace_id,j.document_version_id,j.id)
+                        =(v.tenant_id,v.workspace_id,v.id,COALESCE(v.active_ingestion_job_id,v.initial_ingestion_job_id))
+                        AND (:manage OR (:write AND v.uploader_id=:user_id))
+                    WHERE v.tenant_id=:tenant_id AND v.workspace_id=:workspace_id
+                      AND v.document_id=:document_id
+                      AND (v.receipt_phase='accepted' OR v.receipt_phase IS NULL)
+                      AND (:manage OR v.status IN ('published','superseded') OR v.uploader_id=:user_id)
+                      AND (CAST(:before AS integer) IS NULL OR (v.version,v.id)<(:before,:before_id))
+                    ORDER BY v.version DESC, v.id DESC LIMIT :limit
+                """),
+                        params,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            if not manage and not rows and position is None:
+                raise KnowledgeError("not_found", 404)
+            items: list[JsonValue] = []
+            for row in rows[:limit]:
+                job: Payload | None = None
+                if row["job_id"] is not None:
+                    status = str(row["job_status"])
+                    job = {
+                        "ingestion_job_id": str(row["job_id"]),
+                        "status": status,
+                        "attempt": int(row["attempt"]),
+                        "finished_at": timestamp(row["finished_at"]),
+                        **job_diagnostics(status, row["parse_manifest_ref"], row["error_code"]),
+                    }
+                items.append(
+                    {
+                        "version_id": str(row["id"]),
+                        "version": int(row["version"]),
+                        "status": str(row["status"]),
+                        "created_at": timestamp(row["created_at"]),
+                        "published_at": timestamp(row["published_at"]),
+                        "latest_ingestion_job": job,
+                    }
+                )
+            next_cursor = None
+            if len(rows) > limit:
+                last = rows[limit - 1]
+                next_cursor = encode(
+                    secret, scope, (f"{revision}:{last['version']}", str(last["id"]))
+                )
+            published_id = str(published) if published else None
+            suspended = bool(doc["publication_suspended"])
+            result: Payload = {
+                "schema_version": "1.0",
+                "document_id": str(document_id),
+                "revision": revision,
+                "publication_suspended": suspended,
+                "published_version_id": published_id,
+                "serving_version_id": None if suspended else published_id,
+                "items": items,
+                "next_cursor": next_cursor,
+            }
+            validate("KnowledgeVersionPage", result)
+            return result
 
     async def documents(
         self,

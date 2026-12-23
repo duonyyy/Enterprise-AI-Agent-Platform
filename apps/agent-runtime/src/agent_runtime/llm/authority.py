@@ -136,7 +136,9 @@ class ModelAuthority:
             AND j.run_id IS NULL AND j.job_type='ingest' AND j.status='leased'
             AND j.leased_by=:worker AND j.lease_token=:token AND j.attempt=:attempt
             AND j.leased_until>clock_timestamp() AND j.ingest_authority_expires_at>clock_timestamp()
-            AND v.uploader_id=:actor AND v.status='ingesting' AND d.deleted_at IS NULL
+            AND i.id=COALESCE(v.active_ingestion_job_id,v.initial_ingestion_job_id)
+            AND COALESCE(i.retry_actor_id,v.uploader_id)=:actor
+            AND v.status='ingesting' AND d.deleted_at IS NULL
             AND v.index_plan->>'model_config_id'=:model_text AND m.status='active'
           FOR SHARE OF m
         """),

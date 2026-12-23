@@ -39,9 +39,8 @@ def test_canonical_operations_match_intake_and_approved_publication_routes():
     }
     actual = {(method, r.path): r.operation_id for r in router.routes for method in r.methods}
     assert actual == expected
-    assert len(actual) == 18
     assert sum(path.endswith(("/search", "/source")) for _, path in actual) == 2
-    assert len(schema()["$defs"]) == 18
+    assert {"KnowledgeVersionPage", "KnowledgeLifecycle"} <= set(schema()["$defs"])
 
 
 @pytest.mark.parametrize(

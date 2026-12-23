@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from typing import cast
 from uuid import UUID
 
@@ -23,7 +24,8 @@ from platform_common.knowledge_sources import (
     validate_parse_manifest,
     validate_source_chunks,
 )
-from platform_common.object_contracts import RunDataNotFoundError
+from platform_common.knowledge_types import RetrievalUnavailable
+from platform_common.object_contracts import RunDataIntegrityError, RunDataNotFoundError
 from pydantic import JsonValue
 
 
@@ -194,3 +196,31 @@ class PublicationService(SourceReader):
         await self.verifier.verify(artifact, snapshot.chunks)
         evidence = await self.sessions.verify(actor.session)
         return await self.repository.publish(snapshot, expected, evidence)
+
+    async def restore(self, actor: Actor, document: UUID, expected: int) -> Payload:
+        if actor.session is None:
+            raise KnowledgeError("unauthenticated", 401)
+        await self.sessions.verify(actor.session)
+        try:
+            snapshot = await self.repository.inspect_restore(actor, document, expected)
+            for source in snapshot.pending_sources:
+                await self._read(source.key, source.sha256, source.size_bytes)
+            for version in snapshot.indexed:
+                artifact = await self._artifact(version)
+                await self.verifier.verify(artifact, version.chunks)
+        except KnowledgeError as error:
+            if error.code in {"publication_incomplete", "index_integrity", "version_not_ready"}:
+                raise KnowledgeError("restore_not_ready", 409) from error
+            raise
+        except RunDataIntegrityError as error:
+            raise KnowledgeError("restore_not_ready", 409) from error
+        except RetrievalUnavailable as error:
+            if str(error) in {
+                "qdrant_index_missing_or_stale",
+                "qdrant_index_document_membership_mismatch",
+            }:
+                raise KnowledgeError("restore_not_ready", 409) from error
+            raise
+        verified_at = time.monotonic()
+        evidence = await self.sessions.verify(actor.session)
+        return await self.repository.restore(actor, snapshot, evidence, verified_at)

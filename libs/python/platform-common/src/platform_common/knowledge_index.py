@@ -183,6 +183,8 @@ class QdrantVectorIndex:
         self,
         chunks: Sequence[KnowledgeChunk],
         vectors: Sequence[Sequence[float]],
+        *,
+        allow_missing: bool = False,
     ) -> tuple[str, ...]:
         """Verify a bounded batch against trusted source identities and expected E5 vectors.
 
@@ -215,9 +217,11 @@ class QdrantVectorIndex:
             {"ids": list(expected), "with_payload": True, "with_vector": True},
         )
         points = self._validate_points(result, expected)
-        if set(points) != set(expected):
+        if not allow_missing and set(points) != set(expected):
             raise RetrievalUnavailable("qdrant_index_missing_or_stale")
         for chunk, expected_vector in zip(chunks, expected_vectors, strict=True):
+            if chunk.point_id not in points:
+                continue
             actual = points[chunk.point_id].get("vector")
             if not isinstance(actual, list):
                 raise RetrievalUnavailable("qdrant_vector_response_invalid")
@@ -230,9 +234,11 @@ class QdrantVectorIndex:
                 for value, wanted in zip(actual, expected_vector, strict=True)
             ):
                 raise RetrievalUnavailable("qdrant_vector_mismatch")
-        return tuple(expected)
+        return tuple(point_id for point_id in expected if point_id in points)
 
-    def verify_document_membership(self, chunks: Sequence[KnowledgeChunk]) -> None:
+    def verify_document_membership(
+        self, chunks: Sequence[KnowledgeChunk], *, allow_missing: bool = False
+    ) -> None:
         """Reject missing AND extra points within one exact document/model namespace."""
         chunks = tuple(chunks)
         if not 1 <= len(chunks) <= 10000:
@@ -275,7 +281,7 @@ class QdrantVectorIndex:
             seen.update(found)
             offset = result.get("next_page_offset")
             if offset is None:
-                if seen != set(expected):
+                if not allow_missing and seen != set(expected):
                     raise RetrievalUnavailable("qdrant_index_missing_or_stale")
                 return
             if not found or not isinstance(offset, str) or offset in offsets:
@@ -283,6 +289,75 @@ class QdrantVectorIndex:
             offsets.add(offset)
             body["offset"] = offset
         raise RetrievalUnavailable("qdrant_document_bounds_invalid")
+
+    def document_points(
+        self,
+        scope: RetrievalScope,
+        base: UUID,
+        document: UUID,
+        version: UUID | None,
+        chunks: Sequence[KnowledgeChunk],
+    ) -> tuple[str, ...]:
+        """Return verified, present exact IDs and reject unexpected document points."""
+        if any(
+            (c.scope, c.base_id, c.document_id) != (scope, base, document)
+            or (version is not None and c.document_version_id != version)
+            for c in chunks
+        ):
+            raise ValueError("qdrant_verification_scope_mismatch")
+        expected = {c.point_id: vector_payload(c) for c in chunks}
+        if len(expected) != len(chunks) or len(chunks) > 10000:
+            raise ValueError("qdrant_document_bounds_invalid")
+        self._require_collection()
+        values = {
+            "tenant_id": scope.tenant_id,
+            "workspace_id": scope.workspace_id,
+            "base_id": base,
+            "document_id": document,
+        }
+        if version is not None:
+            values["document_version_id"] = version
+        body: dict[str, object] = {
+            "filter": {
+                "must": [
+                    {"key": key, "match": {"value": str(value)}} for key, value in values.items()
+                ]
+            },
+            "with_payload": True,
+            "with_vector": False,
+            "limit": 256,
+        }
+        seen: set[str] = set()
+        offsets: set[str] = set()
+        for _ in range(41):
+            result = self._request("POST", "/points/scroll", body)
+            if not isinstance(result, dict):
+                raise RetrievalUnavailable("qdrant_scroll_response_invalid")
+            found = self._validate_points(result.get("points"), expected)
+            if seen.intersection(found):
+                raise RetrievalUnavailable("qdrant_duplicate_point")
+            seen.update(found)
+            offset = result.get("next_page_offset")
+            if offset is None:
+                return tuple(sorted(seen))
+            if not found or not isinstance(offset, str) or offset in offsets:
+                raise RetrievalUnavailable("qdrant_scroll_response_invalid")
+            offsets.add(offset)
+            body["offset"] = offset
+        raise RetrievalUnavailable("qdrant_document_bounds_invalid")
+
+    def delete_document_point(self, chunk: KnowledgeChunk) -> None:
+        """Delete only an exact point with its expected canonical ownership payload."""
+        self._require_collection()
+        expected = {chunk.point_id: vector_payload(chunk)}
+        query = {"ids": [chunk.point_id], "with_payload": True, "with_vector": False}
+        if not self._validate_points(self._request("POST", "/points", query), expected):
+            return
+        result = self._request("POST", "/points/delete?wait=true", {"points": [chunk.point_id]})
+        if not isinstance(result, dict) or result.get("status") != "completed":
+            raise RetrievalUnavailable("qdrant_delete_unconfirmed")
+        if self._validate_points(self._request("POST", "/points", query), expected):
+            raise RetrievalUnavailable("qdrant_delete_unconfirmed")
 
     def search(
         self,

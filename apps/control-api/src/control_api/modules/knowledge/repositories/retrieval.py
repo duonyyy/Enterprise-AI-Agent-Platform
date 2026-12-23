@@ -21,6 +21,7 @@ class Pin:
     proof: str
     artifact: str
     chunks: int
+    deletion_epoch: int
 
     def check(self, s: PublicationSnapshot) -> None:
         if self != Pin(
@@ -32,6 +33,7 @@ class Pin:
             s.proof.sha256,
             s.artifact_sha256,
             len(s.chunks),
+            s.deletion_epoch,
         ):
             raise KnowledgeError("index_integrity", 409)
 
@@ -93,11 +95,11 @@ class RetrievalRepository(PublicationRepository):
                     text("""
                 SELECT v.document_id,v.id,CAST(v.index_plan->>'model_config_id' AS uuid),
                     v.index_plan_sha256,v.parse_manifest_sha256,v.index_verified_sha256,
-                    v.index_artifact_sha256,jsonb_array_length(v.index_proof->'points')
+                    v.index_artifact_sha256,jsonb_array_length(v.index_proof->'points'),d.deletion_epoch
                 FROM knowledge.document_versions v JOIN knowledge.documents d
                 ON (d.tenant_id,d.workspace_id,d.base_id,d.id)=(v.tenant_id,v.workspace_id,v.base_id,v.document_id)
                 WHERE v.tenant_id=:tenant_id AND v.workspace_id=:workspace_id AND v.base_id=:base
-                  AND d.deleted_at IS NULL AND v.published_at IS NOT NULL
+                  AND d.deleted_at IS NULL AND NOT d.publication_suspended AND v.published_at IS NOT NULL
                   AND ((:fresh AND v.status='published') OR
                       (v.id=ANY(CAST(:versions AS uuid[])) AND v.status IN ('published','superseded')))
                 ORDER BY v.document_id,v.id LIMIT 1025

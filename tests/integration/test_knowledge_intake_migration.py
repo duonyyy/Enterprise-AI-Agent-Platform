@@ -76,7 +76,18 @@ def test_upgrade_preserves_legacy_provenance_and_blocks_ambiguous_jobs(
             ).fetchone() == (0,)
             assert c.execute("SELECT count(*) FROM knowledge.ingestion_jobs").fetchone() == (2,)
     else:
-        assert run_migrations(url, root / "database/migrations") == ["0014", "0015", "0016", "0017"]
+        for source in sorted((root / "database/migrations").glob("*.sql")):
+            if "0014" <= source.name < "0018":
+                shutil.copyfile(source, old / source.name)
+        assert run_migrations(url, old) == ["0014", "0015", "0016", "0017"]
+        assert run_migrations(url, root / "database/migrations") == [
+            "0018",
+            "0019",
+            "0020",
+            "0021",
+            "0022",
+            "0023",
+        ]
         with psycopg.connect(url) as c:
             rows = c.execute(
                 "SELECT status,base_id,upload_key,uploader_id,profile_sha256,receipt_phase FROM knowledge.document_versions ORDER BY version"
@@ -86,8 +97,14 @@ def test_upgrade_preserves_legacy_provenance_and_blocks_ambiguous_jobs(
                 for status in ("draft", "published", "superseded")
             ]
             assert c.execute(
-                "SELECT revision,deletion_epoch FROM knowledge.documents"
-            ).fetchone() == (1, 0)
+                "SELECT revision,deletion_epoch,publication_suspended,purge_claim_id FROM knowledge.documents"
+            ).fetchone() == (1, 0, False, None)
+            assert c.execute(
+                "SELECT count(*) FROM knowledge.document_versions WHERE active_ingestion_job_id IS NOT NULL"
+            ).fetchone() == (0,)
+            assert c.execute(
+                "SELECT count(*) FROM governance.retention_policies WHERE data_class='knowledge_content'"
+            ).fetchone() == (0,)
             with pytest.raises(
                 psycopg.errors.CheckViolation, match="New intake must reserve first"
             ):

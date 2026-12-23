@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     database_max_overflow: int = Field(default=10, ge=0, le=100)
     database_pool_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     knowledge_retrieval_enabled: bool = False
+    knowledge_rebuild_enabled: bool = False
+    knowledge_purge_tracking_enabled: bool = False
     knowledge_retrieval_timeout_seconds: float = Field(default=60, gt=0, le=120)
     knowledge_publication_enabled: bool = False
     knowledge_publication_timeout_seconds: float = Field(default=60, gt=0, le=120)

@@ -1,5 +1,7 @@
 """Read/manage publication, with all remote reads outside the final transaction."""
 
+import time
+from datetime import timedelta
 from uuid import UUID
 
 from agent_contracts.knowledge_indexing import (
@@ -8,8 +10,12 @@ from agent_contracts.knowledge_indexing import (
     IndexProof,
     Publication,
 )
-from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError
-from control_api.modules.knowledge.models.publication import PublicationSnapshot, SourcePointer
+from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError, Payload
+from control_api.modules.knowledge.models.publication import (
+    PublicationSnapshot,
+    RestoreSnapshot,
+    SourcePointer,
+)
 from platform_common.event_bus import PostgresOutboxEventBus
 from platform_common.ingest_authority import SessionEvidence
 from sqlalchemy import text
@@ -30,6 +36,7 @@ class PublicationRepository:
         version: UUID,
         *,
         reading: bool = False,
+        restoring: bool = False,
     ) -> PublicationSnapshot:
         repo = self.repository
         selector = (
@@ -48,12 +55,14 @@ class PublicationRepository:
         _, actions = await repo.base(session, actor, role, selector["base_id"])
         if reading and "read" not in actions:
             raise KnowledgeError("not_found", 404)
-        if not reading and not {"read", "manage"} <= actions:
+        if restoring and "manage" not in actions:
+            raise KnowledgeError("forbidden", 403)
+        if not (reading or restoring) and not {"read", "manage"} <= actions:
             raise KnowledgeError("forbidden", 403)
         document = (
             (
                 await session.execute(
-                    text("""SELECT revision,deleted_at,base_id FROM knowledge.documents
+                    text("""SELECT revision,deleted_at,base_id,publication_suspended,deletion_epoch FROM knowledge.documents
             WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id FOR UPDATE"""),
                     {**actor.params(), "id": selector["document_id"]},
                 )
@@ -72,17 +81,24 @@ class PublicationRepository:
             .mappings()
             .one_or_none()
         )
-        if document is None or document["deleted_at"] is not None or row is None:
+        if (
+            document is None
+            or (document["deleted_at"] is not None and not restoring)
+            or row is None
+        ):
             raise KnowledgeError("not_found", 404)
         if row["base_id"] != document["base_id"] or row["document_id"] != selector["document_id"]:
             raise KnowledgeError("not_found", 404)
         if reading and (
-            row["status"] not in ("published", "superseded") or row["published_at"] is None
+            document["publication_suspended"]
+            or row["status"] not in ("published", "superseded")
+            or row["published_at"] is None
         ):
             raise KnowledgeError("not_found", 404)
-        if (not reading and row["status"] not in ("ready", "published")) or row[
-            "index_proof"
-        ] is None:
+        review_states = (
+            ("ready", "published", "superseded") if restoring else ("ready", "published")
+        )
+        if (not reading and row["status"] not in review_states) or row["index_proof"] is None:
             raise KnowledgeError("version_not_ready", 409)
         plan = IndexPlan.model_validate(row["index_plan"])
         proof = IndexProof.model_validate(row["index_proof"])
@@ -174,11 +190,158 @@ class PublicationRepository:
                 row["normalized_artifact_sha256"],
                 row["normalized_size_bytes"],
             ),
+            document["deletion_epoch"],
         )
 
     async def inspect(self, actor: Actor, version: UUID) -> PublicationSnapshot:
         async with self.repository.transaction(actor) as (session, role):
             return await self._snapshot(session, role, actor, version)
+
+    async def _restore_snapshot(
+        self, session: AsyncSession, role: str, actor: Actor, document: UUID, expected: int
+    ) -> RestoreSnapshot:
+        row, actions = await self.repository.locked_document(session, actor, role, document)
+        if "manage" not in actions:
+            raise KnowledgeError("forbidden", 403)
+        self.repository.cas(row, expected)
+        now = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+        if row["purge_claim_id"] is not None:
+            raise KnowledgeError("purge_in_progress", 409)
+        if row["deleted_at"] is None or now >= row["deleted_at"] + timedelta(hours=720):
+            raise KnowledgeError("restore_unavailable", 409)
+        params = {**actor.params(), "document": document}
+        # Current intake/index writers cannot start once the document is tombstoned.
+        # A previously dispatched writer without a terminal proof keeps restore closed.
+        ambiguous = (
+            await session.execute(
+                text("""
+            SELECT EXISTS (
+                SELECT 1 FROM knowledge.document_versions v
+                LEFT JOIN knowledge.ingestion_jobs j ON
+                    (j.tenant_id,j.workspace_id,j.document_version_id)
+                    =(v.tenant_id,v.workspace_id,v.id)
+                LEFT JOIN runtime.jobs r ON (r.tenant_id,r.workspace_id,r.id)
+                    =(j.tenant_id,j.workspace_id,j.runtime_job_id)
+                WHERE v.tenant_id=:tenant_id AND v.workspace_id=:workspace_id AND v.document_id=:document
+                    AND (v.receipt_phase IN ('reserved','unknown')
+                      OR v.knowledge_write_token IS NOT NULL OR v.knowledge_write_unconfirmed
+                      OR r.knowledge_write_token IS NOT NULL OR r.knowledge_write_unconfirmed
+                      OR j.status IN ('queued','running')
+                      OR r.closed_reason='outcome_unknown')
+            ) OR EXISTS (
+                SELECT 1 FROM runtime.jobs m
+                WHERE m.tenant_id=:tenant_id AND m.workspace_id=:workspace_id
+                  AND m.knowledge_document_id=:document
+                  AND (m.knowledge_write_token IS NOT NULL OR m.knowledge_write_unconfirmed
+                       OR m.status IN ('queued','leased'))
+            )
+        """),
+                params,
+            )
+        ).scalar_one()
+        if ambiguous:
+            raise KnowledgeError("restore_not_ready", 409)
+        indexed: list[PublicationSnapshot] = []
+        sources: list[SourcePointer] = []
+        params["after"] = None
+        while True:
+            versions = (
+                (
+                    await session.execute(
+                        text("""
+                SELECT id,status,receipt_phase,object_key,checksum_sha256,file_size_bytes,
+                       intake_ref,intake_sha256,intake_size_bytes
+                FROM knowledge.document_versions
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND document_id=:document
+                  AND (receipt_phase='accepted' OR receipt_phase IS NULL)
+                  AND (CAST(:after AS uuid) IS NULL OR id>:after)
+                ORDER BY id LIMIT 20 FOR UPDATE
+            """),
+                        params,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for version in versions:
+                if version["status"] in ("ready", "published", "superseded"):
+                    if version["receipt_phase"] is None:
+                        raise KnowledgeError("restore_not_ready", 409)
+                    indexed.append(
+                        await self._snapshot(session, role, actor, version["id"], restoring=True)
+                    )
+                elif version["receipt_phase"] == "accepted":
+                    sources.extend(
+                        (
+                            SourcePointer(
+                                version["object_key"],
+                                str(version["checksum_sha256"]).strip(),
+                                version["file_size_bytes"],
+                            ),
+                            SourcePointer(
+                                version["intake_ref"],
+                                version["intake_sha256"],
+                                version["intake_size_bytes"],
+                            ),
+                        )
+                    )
+            if len(versions) < 20:
+                break
+            params["after"] = versions[-1]["id"]
+        return RestoreSnapshot(
+            document, expected, int(row["deletion_epoch"]), tuple(indexed), tuple(sources)
+        )
+
+    async def inspect_restore(self, actor: Actor, document: UUID, expected: int) -> RestoreSnapshot:
+        async with self.repository.transaction(actor) as (session, role):
+            return await self._restore_snapshot(session, role, actor, document, expected)
+
+    async def restore(
+        self,
+        actor: Actor,
+        snapshot: RestoreSnapshot,
+        evidence: SessionEvidence,
+        verified_at: float,
+    ) -> Payload:
+        async with self.repository.transaction(actor) as (session, role):
+            current = await self._restore_snapshot(
+                session, role, actor, snapshot.document_id, snapshot.revision
+            )
+            evidence.require_fresh()
+            if actor.session != evidence.binding:
+                raise KnowledgeError("forbidden", 403)
+            if time.monotonic() - verified_at > 5:
+                raise KnowledgeError("backend_unavailable", 503)
+            if current != snapshot:
+                raise KnowledgeError("stale_version", 409)
+            params = {**actor.params(), "id": snapshot.document_id}
+            restored = (
+                (
+                    await session.execute(
+                        text("""
+                UPDATE knowledge.documents SET deleted_at=NULL,revision=revision+1,
+                  deletion_epoch=deletion_epoch+1,
+                  publication_suspended=publication_suspended OR EXISTS (
+                    SELECT 1 FROM knowledge.document_versions v
+                    WHERE v.tenant_id=:tenant_id AND v.workspace_id=:workspace_id
+                      AND v.document_id=:id AND v.status='published'
+                  )
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id
+                  AND clock_timestamp() < deleted_at + interval '720 hours'
+                RETURNING *
+            """),
+                        params,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if restored is None:
+                raise KnowledgeError("restore_unavailable", 409)
+            await self.repository.record_lifecycle(session, actor, restored, "restored")
+            return self.repository.lifecycle_view(
+                restored, (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            )
 
     async def publish(
         self, snapshot: PublicationSnapshot, expected: int, evidence: SessionEvidence
@@ -211,7 +374,7 @@ class PublicationRepository:
                 p,
             )
             await session.execute(
-                text("""UPDATE knowledge.documents SET revision=revision+1
+                text("""UPDATE knowledge.documents SET revision=revision+1,publication_suspended=false
                 WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:document"""),
                 p,
             )

@@ -64,7 +64,13 @@ def get_repository(request: Request) -> KnowledgeRepository:
             office_processing, ProcessingAdmission
         ) or office_processing.extensions != (".docx", ".pptx"):
             raise KnowledgeError("backend_unavailable", 503)
-    return KnowledgeRepository(AsyncSessionLocal, processing, pdf_processing, office_processing)
+    return KnowledgeRepository(
+        AsyncSessionLocal,
+        processing,
+        pdf_processing,
+        office_processing,
+        track_writes=settings.knowledge_purge_tracking_enabled,
+    )
 
 
 async def context(

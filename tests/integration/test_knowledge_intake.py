@@ -177,6 +177,76 @@ def headers(env, role="owner"):
     return {"Authorization": "Bearer " + env["tokens"][role]}
 
 
+def test_knowledge_hold_is_explicit_owner_only_and_revision_checked(environment):
+    env = environment
+    with connections(env) as (_repo, _objects, store, engine):
+
+        async def scenario():
+            path = f"/v1/workspaces/{env['w']}/governance/retention-policies/knowledge_content"
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://fixture"
+            ) as client:
+                assert (await client.get(path, headers=headers(env))).status_code == 404
+                body = {"legal_hold": True, "change_ref": str(uuid4())}
+                create_headers = {**headers(env), "If-None-Match": "*"}
+                denied = await client.put(
+                    path, json=body, headers={**headers(env, "admin"), "If-None-Match": "*"}
+                )
+                assert denied.status_code == 403, denied.text
+                created = await client.put(path, json=body, headers=create_headers)
+                assert created.status_code == 201, created.text
+                assert created.json() == {
+                    "data_class": "knowledge_content",
+                    "retention_days": 30,
+                    "legal_hold": True,
+                    "revision": 1,
+                }
+                duplicate = await client.put(path, json=body, headers=create_headers)
+                assert duplicate.status_code == 412, duplicate.text
+                released = await client.put(
+                    path,
+                    json={**body, "legal_hold": False},
+                    headers={**headers(env), "If-Match": created.headers["etag"]},
+                )
+                assert released.status_code == 200, released.text
+                assert released.json()["legal_hold"] is False and released.json()["revision"] == 2
+                stale = await client.put(
+                    path, json=body, headers={**headers(env), "If-Match": created.headers["etag"]}
+                )
+                assert stale.status_code == 412, stale.text
+                base = await create(client, env)
+                with psycopg.connect(env["db"]["owner_url"]) as connection:
+                    connection.execute(
+                        """
+                        INSERT INTO knowledge.documents
+                         (tenant_id,workspace_id,base_id,title,deleted_at,purge_claim_id,
+                          purge_generation,purge_plan_ref,purge_plan_sha256,purge_plan_size_bytes)
+                        VALUES(%s,%s,%s,'Synthetic claimed document',clock_timestamp()-interval '721 hours',
+                          %s,1,'fixture-plan-identity',%s,1)
+                    """,
+                        (env["t"], env["w"], base["id"], uuid4(), "a" * 64),
+                    )
+                raced = await client.put(
+                    path, json=body, headers={**headers(env), "If-Match": released.headers["etag"]}
+                )
+                assert raced.status_code == 409, raced.text
+                assert raced.json()["detail"]["code"] == "purge_in_progress"
+                assert (await client.get(path, headers=headers(env))).json() == released.json()
+            with psycopg.connect(env["db"]["owner_url"]) as connection:
+                events = connection.execute(
+                    """
+                    SELECT details_redacted->>'change_ref' FROM governance.audit_events
+                    WHERE tenant_id=%s AND workspace_id=%s AND action='governance.knowledge_content.hold'
+                """,
+                    (env["t"], env["w"]),
+                ).fetchall()
+                assert events == [(body["change_ref"],)] * 3
+            await store.aclose()
+            await engine.dispose()
+
+        asyncio.run(scenario())
+
+
 def metadata(data=b"Knowledge fixture\n", filename="fixture.txt", mime="text/plain"):
     return {
         "title": "Synthetic document",
@@ -215,6 +285,82 @@ async def create(client, env, slug="fixture-base"):
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def test_version_history_filters_before_paging_and_invalidates_stale_cursor(environment):
+    env = environment
+    with connections(env) as (_repo, _objects, store, engine):
+
+        async def scenario():
+            try:
+                prefix = f"/v1/workspaces/{env['w']}/knowledge"
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://fixture"
+                ) as client:
+                    base = await create(client, env)
+                    with psycopg.connect(env["db"]["owner_url"]) as connection:
+                        for user, permission in (
+                            ("reader", "read"),
+                            ("writer", "write"),
+                            ("manager", "manage"),
+                        ):
+                            connection.execute(
+                                """
+                                INSERT INTO knowledge.base_grants
+                                (tenant_id,workspace_id,base_id,principal_kind,principal_key,permission)
+                                VALUES(%s,%s,%s,'user',%s,%s)
+                            """,
+                                (
+                                    env["t"],
+                                    env["w"],
+                                    base["id"],
+                                    str(env["users"][user]),
+                                    permission,
+                                ),
+                            )
+                    first = await send(client, env, f"{prefix}/bases/{base['id']}/documents")
+                    document = first.json()["document_id"]
+                    path = f"{prefix}/documents/{document}/versions"
+                    second = await send(
+                        client, env, path, role="writer", key="history-version-0002"
+                    )
+                    assert second.status_code == 202, second.text
+                    page = await client.get(
+                        path, headers=headers(env, "manager"), params={"limit": 1}
+                    )
+                    assert page.status_code == 200, page.text
+                    body = page.json()
+                    assert [item["version"] for item in body["items"]] == [2]
+                    assert body["items"][0]["latest_ingestion_job"]["status"] == "queued"
+                    token = body["next_cursor"]
+                    assert token
+                    other = await client.get(path, headers=headers(env), params={"cursor": token})
+                    assert other.status_code == 404
+                    older = await client.get(
+                        path, headers=headers(env, "manager"), params={"cursor": token}
+                    )
+                    assert [item["version"] for item in older.json()["items"]] == [1]
+                    assert (
+                        await client.get(path, headers=headers(env, "reader"))
+                    ).status_code == 404
+                    assert (
+                        await client.get(path, headers=headers(env, "writer"))
+                    ).status_code == 403
+                    assert (
+                        await client.get(path, headers=headers(env, "admin"))
+                    ).status_code == 404
+                    added = await send(client, env, path, key="history-version-0003")
+                    assert added.status_code == 202, added.text
+                    stale = await client.get(
+                        path, headers=headers(env, "manager"), params={"cursor": token}
+                    )
+                    assert stale.status_code == 409
+                    assert stale.json()["detail"]["code"] == "stale_version"
+            finally:
+                await store.aclose()
+                await engine.dispose()
+
+        asyncio.run(scenario())
 
 
 def test_http_upload_replay_new_version_queue_outbox_bytes_and_fresh_process_state(environment):
