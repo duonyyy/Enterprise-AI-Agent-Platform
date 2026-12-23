@@ -105,13 +105,13 @@ export const ErrorState: React.FC<ErrorStateProps> = ({
             border: "1px solid var(--border-subtle)",
           }}
         >
-          Mã kiểm soát: {requestId}
+          Mã yêu cầu: {requestId}
         </div>
       )}
 
       {onRetry && (
         <Button variant="danger" size="md" onClick={onRetry} isLoading={isRetrying}>
-          Thử lại kết nối
+          Tải lại dữ liệu
         </Button>
       )}
     </div>

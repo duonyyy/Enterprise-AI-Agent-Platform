@@ -6,7 +6,9 @@ This service-owned component is not exposed as a public route/Tool.
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from collections.abc import Sequence
 
 from .retrieval_types import (
@@ -16,12 +18,77 @@ from .retrieval_types import (
     RetrievalHit,
     RetrievalScope,
     RetrievalUnavailable,
+    VectorHit,
     VectorIndex,
 )
 
 MAX_RETRIEVAL_CHUNKS = 256
 MAX_TOP_K = 20
 MAX_QUERY_BYTES = 8_192
+
+
+def _fuse(dense: dict[str, float], lexical: dict[str, float], k: int) -> list[tuple[str, float]]:
+    scores: dict[str, float] = {}
+    for ranking in (dense, lexical):
+        for rank, point in enumerate(ranking, 1):
+            scores[point] = scores.get(point, 0.0) + 1.0 / (k + rank)
+    return sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
+
+
+class SnapshotRanking:
+    """BM25Plus defaults over the entire snapshot, with only query-term statistics.
+
+    Batch rankings cannot be fused directly. Keep global document frequencies,
+    lengths and sparse term counts, never corpus text or passage vectors.
+    """
+
+    def __init__(self, query: str) -> None:
+        self.terms = Counter(re.findall(r"\w+", query.casefold()))
+        self.df: Counter[str] = Counter()
+        self.rows: dict[str, tuple[int, Counter[str]]] = {}
+        self.length = 0
+        self.dense: dict[str, float] = {}
+
+    def add(self, chunks: Sequence[KnowledgeChunk], hits: Sequence[VectorHit]) -> None:
+        expected = {c.point_id for c in chunks}
+        actual = {h.point_id for h in hits}
+        if (
+            not 1 <= len(chunks) <= MAX_RETRIEVAL_CHUNKS
+            or len(expected) != len(chunks)
+            or len(actual) != min(MAX_TOP_K, len(chunks))
+            or len(hits) != len(actual)
+            or not actual <= expected
+            or not expected.isdisjoint(self.rows)
+        ):
+            raise RetrievalUnavailable("retrieval_index_returned_unexpected_point")
+        for chunk in chunks:
+            tokens = re.findall(r"\w+", chunk.text.casefold())
+            counts = Counter(t for t in tokens if t in self.terms)
+            self.length += len(tokens)
+            self.df.update(counts.keys())
+            self.rows[chunk.point_id] = (len(tokens), counts)
+        self.dense.update((h.point_id, h.score) for h in hits)
+        self.dense = self._best(self.dense)
+
+    @staticmethod
+    def _best(values: dict[str, float]) -> dict[str, float]:
+        return dict(sorted(values.items(), key=lambda x: (-x[1], x[0]))[:MAX_TOP_K])
+
+    def finish(self, top_k: int) -> list[tuple[str, float]]:
+        n = len(self.rows)
+        lexical: dict[str, float] = {}
+        if n and self.length:
+            avg = self.length / n
+            weights = {t: self.terms[t] * math.log((n + 1) / df) for t, df in self.df.items()}
+            # BM25Plus delta=1 contributes a constant for every matching row.
+            baseline = sum(weights.values())
+            for point, (size, tf) in self.rows.items():
+                if tf:
+                    norm = 1.5 * (0.25 + 0.75 * size / avg)
+                    lexical[point] = baseline + sum(
+                        weights[t] * freq * 2.5 / (norm + freq) for t, freq in tf.items()
+                    )
+        return _fuse(self.dense, self._best(lexical), 60)[:top_k]
 
 
 class HybridRetriever:
@@ -74,26 +141,22 @@ class HybridRetriever:
         )
         lexical = self._lexical(query, chunks)
         by_point = {chunk.point_id: chunk for chunk in chunks}
-        scores: dict[str, float] = {}
         dense_scores: dict[str, float] = {}
-        for rank, hit in enumerate(dense, 1):
+        for hit in dense:
             if hit.point_id not in by_point or hit.point_id in dense_scores:
                 raise RetrievalUnavailable("retrieval_index_returned_unexpected_point")
             dense_scores[hit.point_id] = hit.score
-            scores[hit.point_id] = 1.0 / (self._rrf_k + rank)
         lexical_scores = dict(lexical)
-        for rank, (point_id, _) in enumerate(lexical, 1):
-            scores[point_id] = scores.get(point_id, 0.0) + 1.0 / (self._rrf_k + rank)
-        ranked = sorted(scores, key=lambda point_id: (-scores[point_id], point_id))
+        ranked = _fuse(dense_scores, lexical_scores, self._rrf_k)
         still_allowed = {chunk.point_id for chunk in self._recheck(scope, chunks)}
         return tuple(
             RetrievalHit(
                 by_point[point_id],
-                scores[point_id],
+                score,
                 dense_scores.get(point_id),
                 lexical_scores.get(point_id),
             )
-            for point_id in ranked
+            for point_id, score in ranked
             if point_id in still_allowed
         )[:top_k]
 

@@ -10,30 +10,37 @@ from platform_common.knowledge_index import QdrantVectorIndex
 from platform_common.knowledge_types import KnowledgeChunk, RetrievalScope, RetrievalUnavailable
 
 
+def verified_chunks(
+    artifact: IndexArtifact, chunks: tuple[Payload, ...]
+) -> tuple[KnowledgeChunk, ...]:
+    sources = tuple(
+        KnowledgeChunk(
+            RetrievalScope(artifact.tenant_id, artifact.workspace_id),
+            artifact.base_id,
+            artifact.document_id,
+            artifact.document_version_id,
+            UUID(str(row["id"])),
+            str(row["content"]),
+        )
+        for row in chunks
+    )
+
+    if any(
+        source.point_id != str(member.point.point_id)
+        or source.content_hash != member.point.content_sha256
+        for source, member in zip(sources, artifact.vectors, strict=True)
+    ):
+        raise KnowledgeError("index_integrity", 409)
+
+    return sources
+
+
 class PublicationIndexVerifier:
     def __init__(self, index: QdrantVectorIndex) -> None:
         self.index = index
 
     async def verify(self, artifact: IndexArtifact, chunks: tuple[Payload, ...]) -> None:
-        sources = tuple(
-            KnowledgeChunk(
-                RetrievalScope(artifact.tenant_id, artifact.workspace_id),
-                artifact.base_id,
-                artifact.document_id,
-                artifact.document_version_id,
-                UUID(str(row["id"])),
-                str(row["content"]),
-            )
-            for row in chunks
-        )
-
-        if any(
-            source.point_id != str(member.point.point_id)
-            or source.content_hash != member.point.content_sha256
-            for source, member in zip(sources, artifact.vectors, strict=True)
-        ):
-            raise KnowledgeError("index_integrity", 409)
-
+        sources = verified_chunks(artifact, chunks)
         cancelled = Event()
 
         def verify() -> None:

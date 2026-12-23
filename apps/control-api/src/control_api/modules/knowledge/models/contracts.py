@@ -1,6 +1,7 @@
 """Knowledge use-case records and ports; no web, SQL or provider dependencies."""
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -48,6 +49,7 @@ class Reservation:
     receipt: Payload
     acquired: bool
     reconcile: bool
+    track_writes: bool = False
 
 
 class ObjectPort(Protocol):
@@ -56,6 +58,14 @@ class ObjectPort(Protocol):
 
 
 class KnowledgeRepositoryPort(Protocol):
+    def upload_write(
+        self,
+        actor: Actor,
+        reservation: Reservation,
+        key: str,
+        sha256: str,
+        size: int,
+    ) -> AbstractAsyncContextManager[None]: ...
     async def authorize_upload(
         self, actor: Actor, base_id: UUID | None, document_id: UUID | None
     ) -> UUID: ...

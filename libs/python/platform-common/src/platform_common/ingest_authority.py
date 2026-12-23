@@ -6,6 +6,7 @@ The caller supplies SQL-derived AAD and a scoped server-provisioned key resolver
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -32,7 +33,7 @@ class IngestAuthorityDenied(RuntimeError):
 
 
 class SessionAuthorityUnavailable(RuntimeError):
-    """Authoritative store unavailable; never reinterpret as permission."""
+    """A current authority observation is unavailable; never grant permission."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,11 +64,16 @@ class SessionEvidence:
     observed_at: float
 
     def require_fresh(self) -> None:
-        if not 0 <= monotonic() - self.observed_at <= 2 or any(
+        age = monotonic() - self.observed_at
+        if not age >= 0 or any(
             value.tzinfo is None or value.utcoffset() is None
             for value in (self.idle_expires_at, self.absolute_expires_at)
         ):
-            raise IngestAuthorityDenied("session_evidence_stale")
+            raise IngestAuthorityDenied("session_evidence_invalid")
+        if age > 2:
+            # Scheduling or database lock wait can age otherwise valid evidence.
+            # Refuse this operation; a later poll must observe Redis afresh.
+            raise SessionAuthorityUnavailable("session_evidence_stale")
 
 
 class SessionAuthorityPort(Protocol):
@@ -105,7 +111,12 @@ class IngestGrantCipher:
         self, aad: dict[str, JsonValue], parent: SessionEvidence, *, now: datetime
     ) -> IngestEnvelope:
         validate_processing("IngestGrantAAD", aad)
-        parent.require_fresh()
+        try:
+            parent.require_fresh()
+        except SessionAuthorityUnavailable as exc:
+            # Minting a new grant must reject stale caller evidence. The
+            # retryable classification applies to already-admitted work.
+            raise IngestAuthorityDenied("session_evidence_stale") from exc
         if str(parent.binding.user_id) != aad["user_id"]:
             raise IngestAuthorityDenied("ingest_parent_mismatch")
         expiry = min(
@@ -154,6 +165,58 @@ class IngestGrantCipher:
             return claims
         except (InvalidTag, ProcessingContractError, ValueError):
             raise IngestAuthorityDenied("ingest_grant_invalid") from None
+
+    def seal_rebuild(
+        self, aad: dict[str, JsonValue], parent: SessionEvidence, *, now: datetime
+    ) -> IngestEnvelope:
+        parent.require_fresh()
+        if str(parent.binding.user_id) != aad["user_id"]:
+            raise IngestAuthorityDenied("maintenance_actor_mismatch")
+        expires = min(
+            now + timedelta(minutes=15), parent.idle_expires_at, parent.absolute_expires_at
+        )
+        if expires <= now:
+            raise IngestAuthorityDenied("maintenance_session_expired")
+        claims: dict[str, JsonValue] = {
+            "parent_session_id": parent.binding.session_id,
+            "user_id": str(parent.binding.user_id),
+            "issuer": parent.binding.issuer,
+            "subject": parent.binding.subject,
+            "parent_rotation_version": parent.binding.rotation_version,
+        }
+        nonce = os.urandom(12)
+        ciphertext = nonce + AESGCM(self._key(aad)).encrypt(
+            nonce,
+            canonical_intake(claims),
+            self._rebuild_binding(aad, expires),
+        )
+        return IngestEnvelope(ciphertext, str(aad["key_id"]), now, expires)
+
+    @staticmethod
+    def _rebuild_binding(aad: dict[str, JsonValue], expiry: datetime) -> bytes:
+        return b"knowledge-rebuild-v1\0" + canonical_intake(
+            {
+                **aad,
+                "expires": expiry.astimezone(UTC).isoformat(),
+            }
+        )
+
+    def open_rebuild(
+        self, ciphertext: bytes, aad: dict[str, JsonValue], expiry: datetime, *, now: datetime
+    ) -> SessionBinding:
+        if now >= expiry or not 28 <= len(ciphertext) <= 4096:
+            raise IngestAuthorityDenied("maintenance_session_expired")
+        try:
+            raw = AESGCM(self._key(aad)).decrypt(
+                ciphertext[:12], ciphertext[12:], self._rebuild_binding(aad, expiry)
+            )
+            claims = json.loads(raw)
+            parent = grant_parent(claims)
+            if str(parent.user_id) != aad["user_id"]:
+                raise IngestAuthorityDenied("maintenance_actor_mismatch")
+            return parent
+        except (InvalidTag, ValueError, KeyError, TypeError):
+            raise IngestAuthorityDenied("maintenance_authority_invalid") from None
 
 
 def grant_parent(claims: dict[str, JsonValue]) -> SessionBinding:

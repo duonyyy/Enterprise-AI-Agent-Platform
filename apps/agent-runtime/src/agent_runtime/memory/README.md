@@ -21,7 +21,7 @@ Package `memory/` được thiết kế để quản lý bộ nhớ dài hạn b
 - Phân vùng dữ liệu bộ nhớ theo tenant ID, workspace ID, và subject/user ID.
 
 **Phạm vi không thuộc về module:**
-- Điểm lưu trạng thái thực thi trong phạm vi luồng (thread-scoped checkpoints) phục vụ khôi phục tiến trình (thuộc quyền sở hữu của `persistence/` và `application/state_graph.py`).
+- Điểm lưu trạng thái thực thi trong phạm vi luồng (thread-scoped checkpoints) phục vụ khôi phục tiến trình (thuộc quyền sở hữu của `persistence/checkpoint_saver.py` và `application/execution/`).
 - Tập hợp tài liệu văn bản RAG và Knowledge Bases của tổ chức (thuộc thẩm quyền tuyệt đối của `knowledge/`).
 - Tương tác trực tiếp với các nhà cung cấp mô hình AI (thuộc sở hữu của `llm/`).
 

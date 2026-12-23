@@ -8,24 +8,21 @@ export default function ToolsPage({
 }: {
   params: { workspaceId: string };
 }) {
-  const workspaceId = params.workspaceId || "default";
+  const workspaceId = params.workspaceId;
 
   return (
     <div>
       <PageHeader
-        title="Đăng ký Công cụ (Tool Registry)"
-        description="Danh mục các công cụ hệ thống, công cụ MCP và API webhook được cấp quyền cho các Tác tử AI."
+        title="Tool Registry"
+        description="Danh mục Tool có thể cấu hình cho Agent."
         breadcrumbs={[
-          { label: "Không gian làm việc", href: `/w/${workspaceId}/overview` },
-          { label: "Đăng ký Công cụ", isCurrent: true },
+          { label: "Workspace", href: `/w/${workspaceId}/overview` },
+          { label: "Tool Registry", isCurrent: true },
         ]}
       />
-
       <EmptyState
-        title="Phân hệ Đăng ký Công cụ đang được chuẩn bị"
-        description="Theo lộ trình SPEC-STUDIO-001 (P1), các công cụ sẽ được tự động khám phá từ các Máy chủ MCP đã kết nối hoặc đăng ký qua Tool Gateway với quy trình 12 bước."
-        actionLabel="Xem Máy chủ MCP"
-        onAction={() => window.location.href = `/w/${workspaceId}/mcp`}
+        title="Chưa kết nối Tool Registry"
+        description="Studio chưa tải danh mục Tool của Workspace này. Bạn chưa thể xem hoặc đăng ký Tool tại đây."
       />
     </div>
   );

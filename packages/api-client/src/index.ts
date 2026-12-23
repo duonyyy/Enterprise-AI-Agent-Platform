@@ -3,6 +3,16 @@
  * Production-grade, contract-compliant HTTP client for Control Plane API
  */
 
+import { knowledgeCursor, knowledgePath } from "./knowledge.ts";
+import type { KnowledgeMaintenanceOperation } from "./knowledge.ts";
+import type {
+  KnowledgeBase, KnowledgeDocument, KnowledgeJob, KnowledgeLifecycle, KnowledgePage, KnowledgePublication,
+  KnowledgeReceipt, KnowledgeRequestOptions, KnowledgeReview, KnowledgeSearchResult,
+  KnowledgeSource, KnowledgeSourceResult, KnowledgeUploadMetadata, KnowledgeVersionPage,
+} from "./knowledge.ts";
+
+export * from "./knowledge.ts";
+
 export interface AgentDraftMetadata {
   agent_id: string;
   slug: string;
@@ -577,7 +587,13 @@ export class ControlApiClientV2 {
     this.onUnauthorizedCallback = callback;
   }
 
-  private async request<T>(path: string, options: RequestInit = {}, isRetry: boolean = false): Promise<T> {
+  private async request<T>(
+    path: string,
+    options: RequestInit = {},
+    isRetry = false,
+    readResponse?: (response: Response) => Promise<T>,
+    timeoutMs = this.timeoutMs,
+  ): Promise<T> {
     const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
     const headers = new Headers(options.headers);
 
@@ -585,7 +601,7 @@ export class ControlApiClientV2 {
       headers.set("Accept", "application/json");
     }
 
-    if (options.body && !headers.has("Content-Type")) {
+    if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
 
@@ -597,7 +613,7 @@ export class ControlApiClientV2 {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const mergedSignal = options.signal
       ? anySignal([options.signal, controller.signal])
@@ -619,7 +635,7 @@ export class ControlApiClientV2 {
       if (!response.ok) {
         let errorBody: unknown = undefined;
         try {
-          errorBody = await response.json();
+          errorBody = await response.clone().json();
         } catch {
           errorBody = await response.text();
         }
@@ -644,7 +660,7 @@ export class ControlApiClientV2 {
             }
             const refreshed = await this.refreshPromise;
             if (refreshed) {
-              return this.request<T>(path, options, true);
+              return this.request<T>(path, options, true, readResponse, timeoutMs);
             }
           }
 
@@ -660,10 +676,153 @@ export class ControlApiClientV2 {
         return undefined as T;
       }
 
-      return (await response.json()) as T;
+      return readResponse ? await readResponse(response) : (await response.json()) as T;
     } finally {
       clearTimeout(timeoutId);
     }
+  }
+
+  listKnowledgeBases(workspaceId: string, { signal, cursor }: KnowledgeRequestOptions = {}) {
+    return this.request<KnowledgePage<KnowledgeBase>>(
+      knowledgePath(workspaceId, `/bases${knowledgeCursor(cursor)}`), { signal },
+    );
+  }
+
+  getKnowledgeBase(workspaceId: string, baseId: string, signal?: AbortSignal) {
+    return this.request<KnowledgeBase>(knowledgePath(workspaceId, `/bases/${encodeURIComponent(baseId)}`), { signal });
+  }
+
+  listKnowledgeDocuments(
+    workspaceId: string, baseId: string,
+    { signal, cursor, includeDeleted }: KnowledgeRequestOptions & { includeDeleted?: boolean } = {},
+  ) {
+    const query = new URLSearchParams();
+    if (cursor) query.set("cursor", cursor);
+    if (includeDeleted) query.set("include_deleted", "true");
+    return this.request<KnowledgePage<KnowledgeDocument>>(
+      knowledgePath(workspaceId, `/bases/${encodeURIComponent(baseId)}/documents?${query}`), { signal },
+    );
+  }
+
+  getKnowledgeDocument(workspaceId: string, documentId: string, signal?: AbortSignal) {
+    return this.request<KnowledgeDocument>(
+      knowledgePath(workspaceId, `/documents/${encodeURIComponent(documentId)}`), { signal },
+    );
+  }
+
+  listKnowledgeVersions(workspaceId: string, documentId: string, options: KnowledgeRequestOptions = {}) {
+    return this.request<KnowledgeVersionPage>(knowledgePath(workspaceId,
+      `/documents/${encodeURIComponent(documentId)}/versions${knowledgeCursor(options.cursor)}`),
+      { signal: options.signal });
+  }
+
+  getKnowledgeLifecycle(workspaceId: string, documentId: string, signal?: AbortSignal) {
+    return this.request(knowledgePath(workspaceId, `/documents/${encodeURIComponent(documentId)}/lifecycle`),
+      { signal }, false, async (response) => ({
+        state: await response.json() as KnowledgeLifecycle,
+        etag: response.headers.get("ETag"),
+      }));
+  }
+
+  deleteKnowledgeDocument(workspaceId: string, documentId: string, etag: string, signal?: AbortSignal) {
+    return this.request<KnowledgeLifecycle>(knowledgePath(workspaceId, `/documents/${encodeURIComponent(documentId)}`),
+      { method: "DELETE", headers: { "If-Match": etag }, signal });
+  }
+
+  restoreKnowledgeDocument(workspaceId: string, documentId: string, etag: string, signal?: AbortSignal) {
+    return this.request<KnowledgeLifecycle>(knowledgePath(workspaceId, `/documents/${encodeURIComponent(documentId)}/restore`),
+      { method: "POST", headers: { "If-Match": etag }, body: "{}", signal }, false, undefined, 125_000);
+  }
+
+  retryKnowledgeVersion(
+    workspaceId: string, versionId: string, etag: string, key: string,
+    reason: "retry_failed" | "reauthorize_expired", signal?: AbortSignal,
+  ) {
+    return this.request<KnowledgeJob>(knowledgePath(workspaceId, `/document-versions/${encodeURIComponent(versionId)}/ingest`),
+      { method: "POST", headers: { "If-Match": etag, "Idempotency-Key": key }, body: JSON.stringify({ reason }), signal });
+  }
+
+  rebuildKnowledgeIndex(workspaceId: string, versionId: string, etag: string, key: string, signal?: AbortSignal) {
+    return this.request<KnowledgeMaintenanceOperation>(
+      knowledgePath(workspaceId, `/document-versions/${encodeURIComponent(versionId)}/rebuild-index`),
+      { method: "POST", headers: { "If-Match": etag, "Idempotency-Key": key }, body: "{}", signal },
+    );
+  }
+
+  getKnowledgeMaintenance(workspaceId: string, operationId: string, signal?: AbortSignal) {
+    return this.request<KnowledgeMaintenanceOperation>(
+      knowledgePath(workspaceId, `/maintenance/operations/${encodeURIComponent(operationId)}`), { signal },
+    );
+  }
+
+  uploadKnowledgeDocument(
+    workspaceId: string, target: { baseId: string; documentId?: string },
+    key: string, metadata: KnowledgeUploadMetadata, file: File, signal?: AbortSignal,
+  ) {
+    const form = new FormData();
+    form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+    form.append("file", file);
+    const path = target.documentId
+      ? `/documents/${encodeURIComponent(target.documentId)}/versions`
+      : `/bases/${encodeURIComponent(target.baseId)}/documents`;
+    return this.request<KnowledgeReceipt>(knowledgePath(workspaceId, path), {
+      method: "POST", body: form, headers: { "Idempotency-Key": key }, signal,
+    }, false, undefined, 125_000);
+  }
+
+  lookupKnowledgeUpload(workspaceId: string, baseId: string, key: string, signal?: AbortSignal) {
+    return this.request<KnowledgeReceipt>(
+      knowledgePath(workspaceId, `/bases/${encodeURIComponent(baseId)}/upload-receipt`),
+      { headers: { "Idempotency-Key": key }, signal },
+    );
+  }
+
+  getKnowledgeReceipt(workspaceId: string, versionId: string, signal?: AbortSignal) {
+    return this.request<KnowledgeReceipt>(
+      knowledgePath(workspaceId, `/document-versions/${encodeURIComponent(versionId)}/receipt`), { signal },
+    );
+  }
+
+  getKnowledgeJob(workspaceId: string, jobId: string, signal?: AbortSignal) {
+    return this.request<KnowledgeJob>(
+      knowledgePath(workspaceId, `/ingestion-jobs/${encodeURIComponent(jobId)}`), { signal },
+    );
+  }
+
+  reviewKnowledgeVersion(workspaceId: string, versionId: string, offset: number, signal?: AbortSignal) {
+    return this.request(
+      knowledgePath(workspaceId, `/document-versions/${encodeURIComponent(versionId)}/preview?offset=${offset}`),
+      { signal }, false,
+      async (response) => ({
+        page: await response.json() as KnowledgeReview,
+        etag: response.headers.get("ETag"),
+      }),
+      125_000,
+    );
+  }
+
+  publishKnowledgeVersion(workspaceId: string, versionId: string, etag: string, signal?: AbortSignal) {
+    return this.request<KnowledgePublication>(
+      knowledgePath(workspaceId, `/document-versions/${encodeURIComponent(versionId)}/publish`),
+      { method: "POST", headers: { "If-Match": etag }, body: "{}", signal }, false, undefined, 125_000,
+    );
+  }
+
+  searchKnowledge(workspaceId: string, baseId: string, query: string, signal?: AbortSignal) {
+    return this.request<KnowledgeSearchResult>(
+      knowledgePath(workspaceId, `/bases/${encodeURIComponent(baseId)}/search`),
+      { method: "POST", body: JSON.stringify({ query, top_k: 5 }), signal }, false, undefined, 65_000,
+    );
+  }
+
+  openKnowledgeSource(
+    workspaceId: string, source: Pick<KnowledgeSource, "document_version_id" | "chunk_id">, signal?: AbortSignal,
+  ) {
+    const query = new URLSearchParams({ chunk_id: source.chunk_id });
+    return this.request<KnowledgeSourceResult>(
+      knowledgePath(workspaceId, `/document-versions/${encodeURIComponent(source.document_version_id)}/source?${query}`),
+      { signal }, false, undefined, 65_000,
+    );
   }
 
   // --- Agents API ---

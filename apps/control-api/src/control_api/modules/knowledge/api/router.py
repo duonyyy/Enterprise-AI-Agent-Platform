@@ -7,6 +7,7 @@ from typing import Annotated, cast
 from uuid import UUID, uuid4
 
 from agent_contracts.knowledge_indexing import IndexArtifact, Publication, PublishRequest
+from agent_contracts.knowledge_retrieval import SearchRequest
 from control_api.core.auth import (
     SessionWorkspaceContext,
     get_current_authenticated_user,
@@ -21,9 +22,13 @@ from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError
 from control_api.modules.knowledge.repositories.index_verifier import PublicationIndexVerifier
 from control_api.modules.knowledge.repositories.publication import PublicationRepository
 from control_api.modules.knowledge.repositories.repository import KnowledgeRepository
+from control_api.modules.knowledge.repositories.retrieval import RetrievalRepository
 from control_api.modules.knowledge.repositories.storage import KnowledgeObjects
 from control_api.modules.knowledge.services.intake import IntakeService
+from control_api.modules.knowledge.services.maintenance import MaintenanceService
 from control_api.modules.knowledge.services.publication import PublicationService
+from control_api.modules.knowledge.services.retrieval import RetrievalService
+from control_api.modules.knowledge.services.retry import RetryService
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -36,7 +41,11 @@ from platform_common.ingest_authority import (
 from platform_common.ingest_sessions import RedisIngestSessionAuthority
 from platform_common.knowledge_index import QdrantVectorIndex
 from platform_common.knowledge_types import RetrievalUnavailable
-from platform_common.object_contracts import RunDataStorageUnavailableError
+from platform_common.object_contracts import (
+    RunDataIntegrityError,
+    RunDataStorageUnavailableError,
+    RunDataValidationError,
+)
 from pydantic import JsonValue
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.requests import ClientDisconnect
@@ -54,11 +63,14 @@ class KnowledgeRoute(APIRoute):
                 if request.method not in ("GET", "HEAD", "OPTIONS"):
                     verify_csrf_or_origin(request)
                 result = await original(request)
+                result.headers["X-Content-Type-Options"] = "nosniff"
                 result.headers["Cache-Control"] = "no-store"
                 result.headers["X-Request-ID"] = request_id
                 return result
             except KnowledgeError as exc:
                 code, status = exc.code, exc.status
+            except (RunDataIntegrityError, RunDataValidationError):
+                code, status = "index_integrity", 409
             except IngestAuthorityDenied:
                 code, status = "authority_denied", 403
             except (
@@ -329,6 +341,77 @@ async def get_document(document_id: UUID, response: Response, ctx: Context, repo
     return result
 
 
+@router.get("/documents/{document_id}/versions", operation_id="list_knowledge_versions")
+async def list_versions(
+    document_id: UUID,
+    request: Request,
+    response: Response,
+    ctx: Context,
+    repo: Repo,
+) -> Payload:
+    try:
+        limit = int(request.query_params.get("limit", "20"))
+    except ValueError:
+        raise KnowledgeError("invalid_request", 400) from None
+    if not 1 <= limit <= 100 or set(request.query_params) - {"limit", "cursor"}:
+        raise KnowledgeError("invalid_request", 400)
+    if len(request.query_params.multi_items()) != len(request.query_params):
+        raise KnowledgeError("invalid_request", 400)
+    result = await repo.versions(
+        actor(ctx),
+        document_id,
+        limit,
+        request.query_params.get("cursor"),
+        settings.jwt_secret_key.get_secret_value(),
+    )
+    etag(response, result["revision"])
+    return result
+
+
+@router.get("/documents/{document_id}/lifecycle", operation_id="get_knowledge_lifecycle")
+async def document_lifecycle(
+    document_id: UUID, response: Response, ctx: Context, repo: Repo
+) -> Payload:
+    result = await repo.lifecycle(actor(ctx), document_id)
+    etag(response, result["revision"])
+    return result
+
+
+@router.delete("/documents/{document_id}", operation_id="delete_knowledge_document")
+async def delete_document(
+    document_id: UUID,
+    request: Request,
+    response: Response,
+    ctx: Context,
+    repo: Repo,
+) -> Payload:
+    if len(request.headers.getlist("if-match")) > 1 or await bounded_body(request, 1):
+        raise KnowledgeError("invalid_request", 400)
+    result = await repo.delete_document(
+        actor(ctx), document_id, revision(request.headers.get("if-match"))
+    )
+    etag(response, result["revision"])
+    return result
+
+
+@router.post("/documents/{document_id}/restore", operation_id="restore_knowledge_document")
+async def restore_document(
+    document_id: UUID,
+    request: Request,
+    response: Response,
+    ctx: Context,
+    service: Annotated[PublicationService, Depends(publication_service)],
+) -> Payload:
+    if len(request.headers.getlist("if-match")) > 1:
+        raise KnowledgeError("invalid_request", 400)
+    expected = revision(request.headers.get("if-match"))
+    await json_body(request, "KnowledgeRestoreRequest")
+    async with asyncio.timeout(settings.knowledge_publication_timeout_seconds), _publications:
+        result = await service.restore(actor(ctx), document_id, expected)
+    etag(response, result["revision"])
+    return result
+
+
 async def upload(
     request: Request,
     ctx: SessionWorkspaceContext,
@@ -386,3 +469,108 @@ async def get_receipt(version_id: UUID, ctx: Context, repo: Repo) -> Payload:
 @router.get("/ingestion-jobs/{job_id}", operation_id="get_job")
 async def get_job(job_id: UUID, ctx: Context, repo: Repo) -> Payload:
     return await repo.job(actor(ctx), job_id)
+
+
+@router.post(
+    "/document-versions/{version_id}/ingest", status_code=202, operation_id="retry_knowledge_ingest"
+)
+async def retry_ingest(
+    version_id: UUID, request: Request, ctx: Context, repo: Repo, objects: Objects
+) -> Payload:
+    if (
+        len(request.headers.getlist("if-match")) > 1
+        or len(request.headers.getlist("idempotency-key")) > 1
+    ):
+        raise KnowledgeError("invalid_request", 400)
+    expected = revision(request.headers.get("if-match"))
+    key = idempotency_key(request.headers.get("idempotency-key"))
+    body = await json_body(request, "KnowledgeRetryRequest")
+    return await RetryService(repo, objects).retry(
+        actor(ctx), version_id, expected, key, str(body["reason"])
+    )
+
+
+@router.post(
+    "/document-versions/{version_id}/rebuild-index",
+    status_code=202,
+    operation_id="rebuild_knowledge_index",
+)
+async def rebuild_index(version_id: UUID, request: Request, ctx: Context, repo: Repo) -> Payload:
+    if not settings.knowledge_rebuild_enabled:
+        raise KnowledgeError("backend_unavailable", 503)
+    if (
+        len(request.headers.getlist("if-match")) > 1
+        or len(request.headers.getlist("idempotency-key")) > 1
+    ):
+        raise KnowledgeError("invalid_request", 400)
+    expected = revision(request.headers.get("if-match"))
+    key = idempotency_key(request.headers.get("idempotency-key"))
+    await json_body(request, "KnowledgeRestoreRequest")
+    return await MaintenanceService(repo).rebuild(actor(ctx), version_id, expected, key)
+
+
+@router.get("/maintenance/operations/{operation_id}", operation_id="get_knowledge_maintenance")
+async def maintenance_operation(operation_id: UUID, ctx: Context, repo: Repo) -> Payload:
+    return await MaintenanceService(repo).operation(actor(ctx), operation_id)
+
+
+_retrievals = asyncio.Semaphore(2)
+
+
+async def retrieval_service(
+    request: Request, repo: Repo, objects: Objects
+) -> AsyncIterator[RetrievalService]:
+    if not settings.knowledge_retrieval_enabled:
+        raise KnowledgeError("backend_unavailable", 503)
+    sessions = RedisIngestSessionAuthority(settings.redis_url)
+    try:
+        yield RetrievalService(
+            RetrievalRepository(repo),
+            objects,
+            sessions,
+            getattr(request.app.state, "knowledge_gateway", None),
+            settings.knowledge_qdrant_url,
+            settings.knowledge_qdrant_api_key.get_secret_value() or None,
+        )
+    finally:
+        await sessions.aclose()
+
+
+@router.post("/bases/{base_id}/search", operation_id="search_knowledge_base")
+async def search_base(
+    base_id: UUID,
+    request: Request,
+    ctx: Context,
+    service: Annotated[RetrievalService, Depends(retrieval_service)],
+) -> JSONResponse:
+    async with asyncio.timeout(settings.knowledge_retrieval_timeout_seconds), _retrievals:
+        if request.query_params:
+            raise KnowledgeError("invalid_request", 422)
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            raise KnowledgeError("invalid_request", 415)
+        data = SearchRequest.model_validate_json(await bounded_body(request, 65536))
+        try:
+            return JSONResponse(await service.search(actor(ctx), base_id, data))
+        except RetrievalUnavailable as exc:
+            if str(exc) in {"qdrant_request_unconfirmed", "retrieval_bm25_dependency_missing"}:
+                raise KnowledgeError("backend_unavailable", 503) from None
+            raise KnowledgeError("index_integrity", 409) from None
+        except (ValueError, TypeError, KeyError):
+            raise KnowledgeError("index_integrity", 409) from None
+
+
+@router.get("/document-versions/{version_id}/source", operation_id="open_knowledge_source")
+async def open_source(
+    version_id: UUID,
+    chunk_id: UUID,
+    request: Request,
+    ctx: Context,
+    service: Annotated[RetrievalService, Depends(retrieval_service)],
+) -> JSONResponse:
+    if len(request.query_params.multi_items()) != 1:
+        raise KnowledgeError("invalid_request", 422)
+    async with asyncio.timeout(settings.knowledge_retrieval_timeout_seconds), _retrievals:
+        try:
+            return JSONResponse(await service.source(actor(ctx), version_id, chunk_id))
+        except (ValueError, TypeError, KeyError):
+            raise KnowledgeError("index_integrity", 409) from None

@@ -1,5 +1,7 @@
 import asyncio
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, Response, status
@@ -16,6 +18,7 @@ from control_api.modules.agents.api.router import router as agents_router
 from control_api.modules.approvals.router import router as approvals_router
 from control_api.modules.identity.api.router import router as identity_router
 from control_api.modules.identity.models.errors import SessionExpiredError
+from control_api.modules.knowledge.api.retention import router as knowledge_retention_router
 from control_api.modules.knowledge.api.router import router as knowledge_router
 from control_api.modules.mcp.api.router import router as mcp_router
 from control_api.modules.models.api.router import router as models_router
@@ -25,21 +28,44 @@ from control_api.modules.workspaces.api.invitation_accept_router import (
 )
 from control_api.modules.workspaces.api.router import router as workspaces_router
 
-app = FastAPI(title=settings.app_name, version="2.0.0")
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    if not settings.knowledge_retrieval_enabled:
+        yield
+        return
+    from agent_runtime.knowledge_api import RuntimeSettings, model_gateway_resources
+
+    config = RuntimeSettings()
+    if (
+        not config.model_gateway_config_path
+        or not config.e5_model_snapshot
+        or not settings.knowledge_qdrant_url
+    ):
+        raise ValueError("Knowledge retrieval requires provisioned E5 and Qdrant")
+    async with model_gateway_resources(config) as gateway:
+        application.state.knowledge_gateway = gateway
+        try:
+            yield
+        finally:
+            del application.state.knowledge_gateway
+
+
+app = FastAPI(title=settings.app_name, version="2.0.0", lifespan=lifespan)
 
 
 @app.get("/health")
-def health():
+def health() -> dict[str, str]:
     return {"status": "ok", "app": settings.app_name}
 
 
 @app.get("/health/live")
-def health_live():
+def health_live() -> dict[str, object]:
     return {"status": "alive", "app": settings.app_name, "timestamp": time.time()}
 
 
 @app.get("/health/ready")
-async def health_ready(response: Response):
+async def health_ready(response: Response) -> dict[str, object]:
     start = time.perf_counter()
     try:
         if (
@@ -213,3 +239,4 @@ app.include_router(skills_router)
 app.include_router(mcp_router)
 app.include_router(models_router)
 app.include_router(knowledge_router)
+app.include_router(knowledge_retention_router)

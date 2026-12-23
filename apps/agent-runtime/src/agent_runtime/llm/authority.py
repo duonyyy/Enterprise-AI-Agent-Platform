@@ -42,6 +42,18 @@ class IngestModelScope:
     revalidate: Callable[[], Awaitable[object]]
 
 
+@dataclass(frozen=True, slots=True)
+class QueryModelScope:
+    """Control-owned current session and publication snapshot recheck."""
+
+    tenant_id: UUID
+    workspace_id: UUID
+    user_id: UUID
+    base_id: UUID
+    model_config_id: UUID
+    revalidate: Callable[[], Awaitable[None]]
+
+
 async def check_runtime_principal(principal: RuntimePrincipal) -> RuntimePrincipal:
     return await revalidate_runtime_authorization(principal, required_scope="run:start")
 
@@ -58,6 +70,37 @@ class ModelAuthority:
             for key, value in bindings.items()
         }
         self._principal_check = principal_check
+
+    async def authorize_query(self, session: AsyncSession, scope: QueryModelScope) -> ModelBinding:
+        await scope.revalidate()
+        await set_rls_context(
+            session,
+            tenant_id=str(scope.tenant_id),
+            workspace_id=str(scope.workspace_id),
+            user_id=str(scope.user_id),
+        )
+        binding = self._bindings.get(scope.model_config_id)
+        if (
+            binding is None
+            or binding.endpoint_url is not None
+            or binding.profile.provider != "local"
+        ):
+            raise ModelUnavailableError("Local query model is not provisioned")
+        active = await session.scalar(
+            text("""
+            SELECT id FROM catalog.model_configs WHERE tenant_id=:tenant AND workspace_id=:workspace
+            AND id=:model AND status='active' AND provider='local' AND provider_model_id=:name
+            AND secret_ref IS NULL FOR SHARE"""),
+            {
+                "tenant": scope.tenant_id,
+                "workspace": scope.workspace_id,
+                "model": scope.model_config_id,
+                "name": binding.profile.model_id,
+            },
+        )
+        if active is None:
+            raise ModelUnavailableError("Local query model is unavailable")
+        return ModelBinding(binding.profile.model_copy(deep=True))
 
     async def authorize_ingest(
         self, session: AsyncSession, scope: IngestModelScope, model_config_id: UUID
@@ -93,7 +136,9 @@ class ModelAuthority:
             AND j.run_id IS NULL AND j.job_type='ingest' AND j.status='leased'
             AND j.leased_by=:worker AND j.lease_token=:token AND j.attempt=:attempt
             AND j.leased_until>clock_timestamp() AND j.ingest_authority_expires_at>clock_timestamp()
-            AND v.uploader_id=:actor AND v.status='ingesting' AND d.deleted_at IS NULL
+            AND i.id=COALESCE(v.active_ingestion_job_id,v.initial_ingestion_job_id)
+            AND COALESCE(i.retry_actor_id,v.uploader_id)=:actor
+            AND v.status='ingesting' AND d.deleted_at IS NULL
             AND v.index_plan->>'model_config_id'=:model_text AND m.status='active'
           FOR SHARE OF m
         """),

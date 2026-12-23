@@ -40,7 +40,7 @@ def test_fresh_migration_bootstrap_and_technical_table(
             "SELECT version, name, checksum, applied_by FROM public.schema_migrations ORDER BY version"
         )
         rows = cur.fetchall()
-        assert len(rows) == 16
+        assert len(rows) == 23
         assert rows[0][0] == "0001"
         assert rows[0][1] == "0001_baseline.sql"
         assert rows[1][0] == "0002"
@@ -70,7 +70,15 @@ def test_fresh_migration_bootstrap_and_technical_table(
 
         assert rows[13][:2] == ("0014", "0014_knowledge_intake_receipts.sql")
         assert rows[14][:2] == ("0015", "0015_knowledge_text_processing.sql")
+        assert rows[16][:2] == ("0017", "0017_knowledge_query_reservation.sql")
         assert rows[15][:2] == ("0016", "0016_knowledge_index_publication.sql")
+        assert rows[17][:2] == ("0018", "0018_knowledge_lifecycle.sql")
+        assert rows[18][:2] == ("0019", "0019_knowledge_ingest_retry.sql")
+        assert rows[19][:2] == ("0020", "0020_knowledge_content_hold.sql")
+
+        assert rows[20][:2] == ("0021", "0021_knowledge_maintenance.sql")
+        assert rows[21][:2] == ("0022", "0022_knowledge_write_tracking.sql")
+        assert rows[22][:2] == ("0023", "0023_knowledge_purge_owner.sql")
 
         # Baseline plus the reviewed forward deltas.
         cur.execute(
@@ -155,6 +163,13 @@ def test_migration_upgrade_preserves_data(isolated_database, tmp_path):
         "0014",
         "0015",
         "0016",
+        "0017",
+        "0018",
+        "0019",
+        "0020",
+        "0021",
+        "0022",
+        "0023",
     ]
     with psycopg.connect(db_url) as conn:
         assert conn.execute(
@@ -241,6 +256,13 @@ def test_migration_advisory_locking(isolated_database):
         "0014",
         "0015",
         "0016",
+        "0017",
+        "0018",
+        "0019",
+        "0020",
+        "0021",
+        "0022",
+        "0023",
     ]
 
 
@@ -280,6 +302,13 @@ def test_check_and_dry_run_do_not_create_history(isolated_database):
         "0014",
         "0015",
         "0016",
+        "0017",
+        "0018",
+        "0019",
+        "0020",
+        "0021",
+        "0022",
+        "0023",
     ]
     from run_migrations import MigrationError
 

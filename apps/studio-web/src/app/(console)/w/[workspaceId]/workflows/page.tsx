@@ -8,22 +8,21 @@ export default function WorkflowsPage({
 }: {
   params: { workspaceId: string };
 }) {
-  const workspaceId = params.workspaceId || "default";
+  const workspaceId = params.workspaceId;
 
   return (
     <div>
       <PageHeader
-        title="Trình dựng Quy trình (Workflow Canvas)"
-        description="Soạn thảo đồ thị quy trình làm việc đa tác tử, điều phối trạng thái bền bỉ bằng LangGraph và xác lập các chốt kiểm duyệt người dùng."
+        title="Workflows"
+        description="Các quy trình phối hợp nhiều bước và Agent."
         breadcrumbs={[
-          { label: "Không gian làm việc", href: `/w/${workspaceId}/overview` },
-          { label: "Quy trình (Workflows)", isCurrent: true },
+          { label: "Workspace", href: `/w/${workspaceId}/overview` },
+          { label: "Workflows", isCurrent: true },
         ]}
       />
-
       <EmptyState
-        title="Trình dựng Quy trình đang được chuẩn bị"
-        description="Khung vẽ đồ thị trực quan sẽ kết nối trực tiếp với đặc tả WorkflowSpec chuẩn tắc theo SPEC-WORKFLOW-001 trong các đợt phát hành tiếp theo."
+        title="Trình soạn thảo Workflow chưa khả dụng"
+        description="Bạn chưa thể tạo hoặc chỉnh sửa Workflow tại đây. Để cấu hình một Agent, mở AI Agents."
       />
     </div>
   );

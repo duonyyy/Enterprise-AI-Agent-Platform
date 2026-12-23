@@ -42,7 +42,7 @@ Package `tools/` là cổng kiểm soát thực thi và chính sách có thẩm 
 | Chuyển đổi trạng thái thao tác | `IMPLEMENTED` | [`tools/dispatcher.py::ToolDispatcher._transition`](dispatcher.py#L278) |
 | Adapter công cụ MCP | `IMPLEMENTED` | [`tools/dispatcher.py::McpToolAdapter`](dispatcher.py#L80) |
 | Adapter công cụ HTTP & Builtin | `NOT_IMPLEMENTED` | Thiếu trong mapping `ToolDispatcher._adapters` |
-| Tích hợp vào đồ thị thực thi | `NOT_CONNECTED` | Chưa được gọi bởi `application/state_graph.py` |
+| Tích hợp vào đồ thị thực thi | `NOT_CONNECTED` | Graph fixed_plan hiện từ chối tool references; chưa có tool loop được bật |
 
 ---
 
@@ -192,7 +192,7 @@ python -m pytest tests/contract/test_tool_dispatcher_12step.py -v
 ## 11. Các khoảng trống kỹ thuật & Nợ kỹ thuật (Known Gaps / Technical Debt)
 
 - `CODE_GAP`: `ToolDispatcher` hiện chỉ hỗ trợ loại `mcp` trong `self._adapters`. Các adapter cho công cụ nội hợp `builtin` và công cụ `http` chưa được phát triển.
-- `CODE_GAP`: Cổng kiểm soát này hiện chưa được nối vào các node thực thi của `application/state_graph.py`.
+- `CODE_GAP`: Graph hiện hành nằm ở `engines/langgraph/graph.py`; validator fixed_plan từ chối tool references. Không dùng helper `application/state_graph.py` làm bằng chứng tool execution production.
 - `DESIGN_GAP`: Việc ghi nhật ký vào `governance.audit_events` hiện dùng trường `details_redacted`, nhưng bảng CSDL thiếu các cột `prev_hash` và `record_hash` để phục vụ xác minh chuỗi băm chống giả mạo bằng mật mã học.
 
 ---

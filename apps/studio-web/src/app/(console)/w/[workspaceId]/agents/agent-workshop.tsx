@@ -652,7 +652,7 @@ export function AgentWorkshop({
     <Modal
       isOpen={isOpen}
       onClose={handleSafeClose}
-      title={`Agent Studio Workshop: ${activeDraft?.display_name || ""}`}
+      title={`Chỉnh sửa Agent: ${activeDraft?.display_name || ""}`}
       description={`Định danh: ${activeDraft?.slug} | Bản nháp máy chủ: revision ${activeDraft?.revision ?? 1}`}
       maxWidth="920px"
       footer={
@@ -664,7 +664,7 @@ export function AgentWorkshop({
             onClick={handleSafeClose}
             disabled={isSaving || isValidating}
           >
-            Đóng Workshop
+            Đóng trình soạn thảo
           </Button>
           <Button
             variant="outline"
@@ -673,10 +673,10 @@ export function AgentWorkshop({
             onClick={handleValidateDraft}
             isLoading={isValidating}
             disabled={isSaving || Boolean(conflictWorkbench)}
-            title="Đối soát ràng buộc và dependencies tại Step 04-B"
-            aria-label="Kiểm tra cấu hình AgentSpec tại Step 04-B"
+            title="Kiểm tra cấu hình đã lưu và các phụ thuộc"
+            aria-label="Kiểm tra cấu hình Agent đã lưu"
           >
-            Kiểm tra cấu hình (Validate)
+            Kiểm tra cấu hình
           </Button>
           <Button
             variant="primary"
@@ -687,7 +687,7 @@ export function AgentWorkshop({
             disabled={isValidating || Boolean(conflictWorkbench)}
             aria-label="Lưu các thay đổi cấu hình AgentSpec"
           >
-            Lưu thay đổi (Save Spec)
+            Lưu thay đổi
           </Button>
         </>
       }
@@ -1186,7 +1186,7 @@ export function AgentWorkshop({
               <div className="model-selection-grid">
                 <div className="form-field-group">
                   <label htmlFor="edit-model-ref" className="form-field-label">
-                    Tham chiếu Mô hình (Model Config UUID) *
+                    Model Config UUID *
                   </label>
                   <input
                     id="edit-model-ref"
@@ -1195,13 +1195,14 @@ export function AgentWorkshop({
                     value={modelRef}
                     onChange={(e) => updateModelRef(e.target.value)}
                     disabled={isFormLocked}
-                    placeholder="Ví dụ UUID: 00000000-0000-0000-0000-000000000000"
+                    placeholder="Nhập UUID của cấu hình mô hình"
                     required
                     aria-required="true"
-                    aria-label="Tham chiếu định danh cấu hình Model (UUID)"
+                    aria-label="Model Config UUID"
+                    aria-describedby="edit-model-ref-hint"
                   />
-                  <span className="field-hint-caption">
-                    Nhập UUID của Model Config đang hoạt động trong Workspace này để vượt qua bước kiểm tra và xuất bản.
+                  <span id="edit-model-ref-hint" className="field-hint-caption">
+                    Nhập UUID do người quản trị mô hình cung cấp. Studio chưa có bộ chọn Model Config. Trước khi xuất bản, cấu hình phải hợp lệ và đang hoạt động trong Workspace này.
                     Bản nháp có tham chiếu chưa phân giải vẫn có thể lưu để tiếp tục chỉnh sửa.
                   </span>
                 </div>

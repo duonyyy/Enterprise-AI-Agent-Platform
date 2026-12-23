@@ -1,0 +1,110 @@
+.columns {
+  @apply grid items-start gap-5 pt-5;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1100px) {
+  .columns {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  }
+}
+
+.stack {
+  @apply grid min-w-0 gap-5;
+}
+
+.panel {
+  @apply min-w-0 border border-solid border-subtle bg-surface p-4 sm:p-5;
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+
+.panel h2,
+.dialog h2 {
+  @apply mb-3 mt-0 text-base font-semibold;
+}
+
+.panel p,
+.dialog p {
+  @apply my-3 text-sm;
+}
+
+.form {
+  @apply grid gap-3;
+  justify-items: start;
+}
+
+.field {
+  @apply grid w-full gap-1.5 text-sm font-medium;
+}
+
+.field select,
+.field input[type="file"] {
+  @apply w-full min-w-0 max-w-full border border-solid border-subtle bg-canvas px-3 py-2 text-sm text-ink;
+  border-radius: var(--radius-sm);
+}
+
+.field select:focus-visible,
+.field input:focus-visible,
+.details summary:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.secondary {
+  @apply text-sm text-muted;
+}
+
+.actions {
+  @apply my-3 flex flex-wrap items-center gap-2;
+}
+
+.list {
+  @apply grid list-none gap-0 pl-0;
+}
+
+.list > li,
+.review {
+  @apply min-w-0 border-0 border-t border-solid border-subtle py-3;
+}
+
+.text {
+  @apply whitespace-pre-wrap text-sm leading-relaxed;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+}
+
+.overlay {
+  @apply fixed inset-0 z-50;
+  background: var(--bg-overlay);
+}
+
+.dialog {
+  @apply fixed left-1/2 top-1/2 z-50 overflow-auto border border-solid border-subtle bg-surface p-5 text-ink;
+  transform: translate(-50%, -50%);
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow-wrap: anywhere;
+}
+
+.details {
+  @apply my-3 text-sm text-muted;
+}
+
+.details summary {
+  @apply cursor-pointer;
+}
+
+.details li {
+  @apply my-1;
+}
+
+.identity {
+  @apply grid gap-1;
+}
+
+.identity dd {
+  @apply mb-2 ml-0 text-ink;
+}

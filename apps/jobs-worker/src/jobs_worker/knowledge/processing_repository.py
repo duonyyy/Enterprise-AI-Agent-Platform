@@ -30,6 +30,7 @@ from platform_common.rls import set_rls_context
 from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jobs_worker.leases import LostJobLeaseError, require_current_lease
@@ -89,18 +90,23 @@ class ProcessingSnapshot:
 SELECT_SNAPSHOT = """SELECT
  j.*,j.id AS runtime_job_id,i.id AS ingestion_job_id,i.status AS ingestion_status,
  i.attempt AS ingestion_attempt,v.id AS document_version_id,v.document_id,v.base_id,
- v.uploader_id AS user_id,v.checksum_sha256,v.profile_sha256,v.processing_profile,
+ COALESCE(i.retry_actor_id,v.uploader_id) AS user_id,v.uploader_id,i.retry_actor_id,
+ original_job.runtime_job_id AS intake_runtime_job_id,
+ v.checksum_sha256,v.profile_sha256,v.processing_profile,
  v.processing_profile_sha256,v.intake_contract_version,v.receipt_phase,v.object_key,
  v.intake_ref,v.intake_sha256,v.intake_size_bytes,v.file_size_bytes,v.admission_plan,
  v.parse_manifest_ref,v.parse_manifest_sha256,v.normalized_ref,v.normalized_artifact_sha256,
  v.parse_manifest_size_bytes,v.normalized_size_bytes,v.normalized_text_sha256,v.parse_activated_at,
- v.status AS version_status,v.initial_ingestion_job_id,d.deletion_epoch,d.deleted_at,
+ v.status AS version_status,v.initial_ingestion_job_id,v.knowledge_write_tracked,d.deletion_epoch,d.deleted_at,
  clock_timestamp() AS db_now
  FROM runtime.jobs j JOIN knowledge.ingestion_jobs i
  ON (i.tenant_id,i.workspace_id,i.runtime_job_id)=(j.tenant_id,j.workspace_id,j.id)
  JOIN knowledge.document_versions v
- ON (v.tenant_id,v.workspace_id,v.id,v.initial_ingestion_job_id)=
+ ON (v.tenant_id,v.workspace_id,v.id,COALESCE(v.active_ingestion_job_id,v.initial_ingestion_job_id))=
     (i.tenant_id,i.workspace_id,i.document_version_id,i.id)
+ JOIN knowledge.ingestion_jobs original_job ON
+ (original_job.tenant_id,original_job.workspace_id,original_job.document_version_id,original_job.id)=
+ (v.tenant_id,v.workspace_id,v.id,v.initial_ingestion_job_id)
  JOIN knowledge.documents d ON (d.tenant_id,d.workspace_id,d.id)=(v.tenant_id,v.workspace_id,v.document_id)
  WHERE j.tenant_id=:tenant_id AND j.workspace_id=:workspace_id AND j.id=:job_id
  AND j.job_type='ingest' AND j.run_id IS NULL AND j.ingest_authority_ciphertext IS NOT NULL
@@ -137,9 +143,14 @@ class ProcessingRepository:
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[AsyncSession]:
         async with self.factory() as s, s.begin():
-            await set_rls_context(
-                s, tenant_id=str(self.tenant_id), workspace_id=str(self.workspace_id)
-            )
+            try:
+                # asyncpg may raise a raw socket/timeout exception while
+                # opening the connection for the first statement.
+                await set_rls_context(
+                    s, tenant_id=str(self.tenant_id), workspace_id=str(self.workspace_id)
+                )
+            except (ConnectionError, TimeoutError) as exc:
+                raise OperationalError(None, None, exc) from exc
             await s.execute(text("SET LOCAL statement_timeout='2s'"))
             await s.execute(text("SET LOCAL lock_timeout='1s'"))
             await s.execute(text("SET LOCAL TIME ZONE 'UTC'"))
@@ -292,6 +303,11 @@ class ProcessingRepository:
                 or member is None
                 or member["status"] != "active"
                 or "write" not in grants
+                or (
+                    current.row["retry_actor_id"] is not None
+                    and current.row["user_id"] != current.row["uploader_id"]
+                    and "manage" not in grants
+                )
                 or user is None
                 or (user["issuer"], user["subject"])
                 != (parent.binding.issuer, parent.binding.subject)
@@ -326,6 +342,55 @@ class ProcessingRepository:
             },
         )
 
+    @asynccontextmanager
+    async def remote_write(
+        self,
+        lease: LeaseIdentity,
+        ref: str,
+        sha256: str,
+        size: int,
+        *,
+        diagnostics: bool = False,
+    ) -> AsyncIterator[None]:
+        job = UUID(lease.job_id)
+        before = await self.inspect(job)
+        if not before.row["knowledge_write_tracked"]:
+            yield
+            return
+        parent = None
+        if not diagnostics:
+            before, parent = await self.authorize(job)
+        token = uuid4()
+        params = {**self.params(job), "write_token": token, "ref": ref, "sha": sha256, "size": size}
+        async with self.transaction() as session:
+            snapshot = await self._lock_domain(session, before, parent, permissions=not diagnostics)
+            await self._fence(session, lease)
+            if snapshot.row["deleted_at"] is not None:
+                raise IngestAuthorityDenied("document_deleted")
+            await session.execute(
+                text("""
+                UPDATE runtime.jobs SET
+                    knowledge_write_unconfirmed=knowledge_write_unconfirmed OR knowledge_write_token IS NOT NULL,
+                    knowledge_write_token=:write_token,knowledge_write_epoch=:epoch,
+                    knowledge_write_ref=:ref,knowledge_write_sha256=:sha,knowledge_write_size_bytes=:size
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:job_id
+            """),
+                {**params, "epoch": snapshot.row["deletion_epoch"]},
+            )
+        yield
+        async with self.transaction() as session:
+            await self._lock_domain(session, before, None, permissions=False)
+            await self._fence(session, lease)
+            await session.execute(
+                text("""
+                UPDATE runtime.jobs SET knowledge_write_token=NULL,knowledge_write_epoch=NULL,
+                    knowledge_write_ref=NULL,knowledge_write_sha256=NULL,knowledge_write_size_bytes=NULL
+                WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:job_id
+                  AND knowledge_write_token=:write_token
+            """),
+                params,
+            )
+
     async def claim(self, job: UUID, worker: str) -> LeaseIdentity | None:
         # Missing handler/feature/profile must not consume attempts.
         if not self.enabled or not self.backend_available:
@@ -341,15 +406,25 @@ class ProcessingRepository:
                 if current.row["status"] == "queued" and (
                     (current.row["parse_manifest_ref"] is not None) == self.index_stage
                 ):
-                    await self._close_unleased(s, current, "authority_denied")
+                    code = (
+                        "authority_expired"
+                        if current.row["attempt"] == 0
+                        and current.row["ingest_authority_expires_at"] <= current.row["db_now"]
+                        else "authority_denied"
+                    )
+                    await self._close_unleased(s, current, code)
             raise
         async with self.transaction() as s:
             # Share the EXISTING queue coordinator with RUN/reconcile claims.
             # A workspace row lock alone would not serialize their capacity check.
-            await s.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-                {"lock_key": f"run_claim_ws:{self.tenant_id}:{self.workspace_id}"},
-            )
+            acquired = (
+                await s.execute(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                    {"lock_key": f"run_claim_ws:{self.tenant_id}:{self.workspace_id}"},
+                )
+            ).scalar_one()
+            if not acquired:
+                return None
             current = await self._lock_domain(s, before, parent)
             r = current.row
             if (
@@ -395,7 +470,8 @@ class ProcessingRepository:
             attempt = (
                 await s.execute(
                     text("""UPDATE runtime.jobs SET status='leased',leased_by=:worker,
-              lease_token=:token,attempt=attempt+1,leased_until=LEAST(clock_timestamp()+:seconds*interval '1 second',ingest_authority_expires_at)
+              lease_token=:token,knowledge_protocol_lease_token=:token,
+              attempt=attempt+1,leased_until=LEAST(clock_timestamp()+:seconds*interval '1 second',ingest_authority_expires_at)
               WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:job_id RETURNING attempt"""),
                     p,
                 )
@@ -440,7 +516,10 @@ class ProcessingRepository:
         condition = (
             "j.status='leased' AND j.leased_until<=clock_timestamp()"
             if expired
-            else "j.status='queued' AND j.available_at<=clock_timestamp()"
+            else """j.status='queued' AND j.available_at<=clock_timestamp()
+                AND (SELECT count(*) FROM runtime.jobs active
+                     WHERE active.tenant_id=j.tenant_id AND active.workspace_id=j.workspace_id
+                       AND active.status='leased' AND active.leased_until>clock_timestamp()) < 2"""
         )
         async with self.transaction() as s:
             values = (
@@ -449,7 +528,7 @@ class ProcessingRepository:
                         text(
                             """SELECT j.id FROM runtime.jobs j
                 JOIN knowledge.ingestion_jobs i ON (i.tenant_id,i.workspace_id,i.runtime_job_id)=(j.tenant_id,j.workspace_id,j.id)
-                JOIN knowledge.document_versions v ON (v.tenant_id,v.workspace_id,v.id,v.initial_ingestion_job_id)=(i.tenant_id,i.workspace_id,i.document_version_id,i.id)
+                JOIN knowledge.document_versions v ON (v.tenant_id,v.workspace_id,v.id,COALESCE(v.active_ingestion_job_id,v.initial_ingestion_job_id))=(i.tenant_id,i.workspace_id,i.document_version_id,i.id)
                 WHERE j.tenant_id=:tenant_id AND j.workspace_id=:workspace_id
                 AND j.job_type='ingest' AND j.run_id IS NULL AND j.ingest_authority_ciphertext IS NOT NULL
                 AND v.intake_contract_version='2.0' AND v.receipt_phase='accepted'
@@ -579,7 +658,7 @@ class ProcessingRepository:
             text(
                 "UPDATE runtime.jobs SET status='dead',closed_reason=:code,leased_by=NULL,leased_until=NULL,lease_token=NULL WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:job_id"
             ),
-            {**p, "code": code},
+            {**p, "code": "authority_denied" if code == "authority_expired" else code},
         )
 
     async def fail(

@@ -18,7 +18,7 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import unquote, urlparse
 from uuid import UUID
 
@@ -30,10 +30,12 @@ from platform_common.execution import (
     ExecutionDispositionType,
     LeaseIdentity,
 )
+from platform_common.ingest_authority import SessionAuthorityUnavailable
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from jobs_worker.db_errors import extract_sqlstate, is_recoverable_db_error
 from jobs_worker.knowledge.index_consumer import IndexConsumer
 from jobs_worker.knowledge.office_consumer import OfficeProcessingConsumer
 from jobs_worker.knowledge.pdf_consumer import PdfProcessingConsumer
@@ -42,6 +44,9 @@ from jobs_worker.knowledge.text_consumer import TextProcessingConsumer
 from jobs_worker.leases import LostJobLeaseError, require_current_lease
 
 logger = logging.getLogger("jobs_worker")
+
+if TYPE_CHECKING:
+    from jobs_worker.knowledge.maintenance import KnowledgeMaintenance
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -145,6 +150,8 @@ class JobWorker:
         office_processing: OfficeProcessingConsumer | None = None,
         pdf_ocr_processing: PdfOcrProcessingConsumer | None = None,
         index_processing: IndexConsumer | None = None,
+        knowledge_maintenance: KnowledgeMaintenance | None = None,
+        knowledge_purge: KnowledgeMaintenance | None = None,
     ) -> None:
         if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
             raise ValueError("JobWorker requires a PostgreSQL DATABASE_URL")
@@ -168,6 +175,18 @@ class JobWorker:
         self._async_run_executor = async_run_executor
         self._handlers = handlers or {}
         self._async_handlers = async_handlers or {}
+        self._knowledge_maintenance = knowledge_maintenance
+        self._knowledge_purge = knowledge_purge
+        if knowledge_purge is not None and (
+            str(knowledge_purge.tenant_id),
+            str(knowledge_purge.workspace_id),
+        ) != (self.tenant_id, self.workspace_id):
+            raise ValueError("purge_worker_scope_mismatch")
+        if knowledge_maintenance is not None and (
+            str(knowledge_maintenance.tenant_id),
+            str(knowledge_maintenance.workspace_id),
+        ) != (self.tenant_id, self.workspace_id):
+            raise ValueError("maintenance_worker_scope_mismatch")
         if pdf_processing is not None and (
             str(pdf_processing.repository.tenant_id) != tenant_id
             or str(pdf_processing.repository.workspace_id) != workspace_id
@@ -231,6 +250,8 @@ class JobWorker:
         office_processing: OfficeProcessingConsumer | None = None,
         pdf_ocr_processing: PdfOcrProcessingConsumer | None = None,
         index_processing: IndexConsumer | None = None,
+        knowledge_maintenance: KnowledgeMaintenance | None = None,
+        knowledge_purge: KnowledgeMaintenance | None = None,
     ) -> JobWorker:
         # Composition boundary: Runtime owns validation; worker imports only its public facade.
         from agent_runtime.execution_api import (
@@ -291,6 +312,8 @@ class JobWorker:
             office_processing=office_processing,
             pdf_ocr_processing=pdf_ocr_processing,
             index_processing=index_processing,
+            knowledge_maintenance=knowledge_maintenance,
+            knowledge_purge=knowledge_purge,
         )
 
     @property
@@ -438,6 +461,7 @@ class JobWorker:
                           AND j.workspace_id = CAST(:workspace_id AS uuid)
                           AND j.status = 'queued'
                           AND j.job_type = ANY(:claimable_types)
+                          AND j.knowledge_operation_kind IS NULL
                           AND j.available_at <= clock_timestamp()
                           AND j.attempt < LEAST(j.max_attempts, :max_attempts)
                           AND (
@@ -564,6 +588,7 @@ class JobWorker:
                     WHERE tenant_id = CAST(:tenant_id AS uuid)
                       AND workspace_id = CAST(:workspace_id AS uuid)
                       AND job_type = 'reconcile' AND run_id IS NULL
+                      AND knowledge_operation_kind IS NULL
                       AND status = 'leased'
                       AND leased_until <= clock_timestamp()
                 """),
@@ -929,17 +954,31 @@ class JobWorker:
         self._running = True
         try:
             while self._running:
-                job = await asyncio.to_thread(self.lease_next_job)
-                if job is None:
-                    if await self.process_ingest_once():
+                try:
+                    job = await asyncio.to_thread(self.lease_next_job)
+                    if job is None:
+                        if await self.process_ingest_once():
+                            continue
+                        await asyncio.to_thread(self.reclaim_expired_leases)
+                except SessionAuthorityUnavailable as exc:
+                    # No session proof means no claim/dispatch. The next poll
+                    # rechecks authority with the durable queue still intact.
+                    logger.warning(
+                        "Ingestion session authority unavailable (%s); deferring poll", str(exc)
+                    )
+                except SQLAlchemyError as exc:
+                    if not is_recoverable_db_error(exc):
+                        raise
+                    logger.warning(
+                        "Database unavailable during queue poll (%s, sqlstate=%s)",
+                        type(exc).__name__,
+                        extract_sqlstate(exc),
+                    )
+                else:
+                    if job is not None:
+                        await self.process_job_async(job)
                         continue
-                    await asyncio.to_thread(self.reclaim_expired_leases)
-                    try:
-                        await asyncio.sleep(poll_interval_seconds)
-                    except asyncio.CancelledError:
-                        break
-                    continue
-                await self.process_job_async(job)
+                await asyncio.sleep(poll_interval_seconds)
         except asyncio.CancelledError:
             pass
         finally:
@@ -961,7 +1000,13 @@ class JobWorker:
         for consumer in self._ingest_dispatch:
             if await consumer.run_once(self.worker_id):
                 return True
-        return False
+        if self._knowledge_maintenance and await self._knowledge_maintenance.run_once(
+            self.worker_id
+        ):
+            return True
+        return (
+            await self._knowledge_purge.run_once(self.worker_id) if self._knowledge_purge else False
+        )
 
     async def aclose(self) -> None:
         """Close pools on the same event loop after active execution has drained."""
@@ -969,6 +1014,10 @@ class JobWorker:
             # LIFO callbacks retain PDF -> text -> Office -> OCR -> engine,
             # including when runtime close, a consumer or cancellation raises.
             cleanup.callback(self._engine.dispose)
+            if self._knowledge_maintenance is not None:
+                cleanup.push_async_callback(self._knowledge_maintenance.aclose)
+            if self._knowledge_purge is not None:
+                cleanup.push_async_callback(self._knowledge_purge.aclose)
             for consumer in reversed(self._ingest_shutdown):
                 cleanup.push_async_callback(consumer.aclose)
             if self._async_run_executor is not None:

@@ -203,14 +203,14 @@ class IndexConsumer:
                     raise ProcessingIntegrityError("index_embedding_input_mismatch")
                 inputs.append(value)
             request = ModelEmbeddingRequest(
-                requestId=uuid5(
+                request_id=uuid5(
                     NAMESPACE_URL,
                     f"ingest:{lease.job_id}:{plan.sha256}:{start}:{digest(canonical_intake(cast(JsonValue, inputs)))}",
                 ),
-                tenantId=self.repository.tenant_id,
-                workspaceId=self.repository.workspace_id,
-                modelConfigId=plan.model_config_id,
-                modelId=plan.model,
+                tenant_id=self.repository.tenant_id,
+                workspace_id=self.repository.workspace_id,
+                model_config_id=plan.model_config_id,
+                model_id=plan.model,
                 inputs=inputs,
                 purpose="passage",
             )
@@ -227,7 +227,10 @@ class IndexConsumer:
                 except RetrievalUnavailable as exc:
                     if str(exc) != "qdrant_index_missing_or_stale":
                         raise
-                    await _index_io(partial(self.index.upsert_verified, chunk, vector))
+                    async with self.repository.remote_write(
+                        lease, chunk.point_id, vector_digest(vector), 384 * 4
+                    ):
+                        await _index_io(partial(self.index.upsert_verified, chunk, vector))
                 vectors.append(
                     IndexedVector(
                         point=IndexedPoint(
@@ -253,7 +256,8 @@ class IndexConsumer:
         )
         raw = canonical_intake(artifact.model_dump(mode="json"))
         ref = pointer(snapshot.prefix + "/index/" + plan.sha256, raw)
-        await self.objects.put(ref.key, raw)
+        async with self.repository.remote_write(lease, ref.key, ref.sha256, ref.size_bytes):
+            await self.objects.put(ref.key, raw)
         if await self.objects.get(ref.key, ref.sha256, ref.size_bytes) != raw:
             raise ProcessingIntegrityError("index_artifact_readback_mismatch")
         try:
@@ -271,7 +275,8 @@ class IndexConsumer:
         for job in await self.repository.candidates(extensions=extensions):
             try:
                 lease = await self.repository.claim(job, worker_id)
-            except IngestAuthorityDenied:
+            except IngestAuthorityDenied as exc:
+                logger.warning("Index claim denied (%s), job=%s", str(exc), job)
                 await self.repository.deny_unleased(job)
                 continue
             if lease is None:
@@ -290,30 +295,51 @@ class IndexConsumer:
                             SessionAuthorityUnavailable,
                             SQLAlchemyError,
                             LostJobLeaseError,
-                        ):
+                        ) as exc:
+                            logger.warning(
+                                "Index heartbeat interrupted (%s), job=%s attempt=%s",
+                                type(exc).__name__,
+                                lease.job_id,
+                                lease.attempt,
+                            )
                             task.cancel()
                             raise
 
             beat = asyncio.create_task(heartbeat(task, lease))
             try:
                 await task
-            except (RetrievalUnavailable, ModelGatewayError):
+            except (RetrievalUnavailable, ModelGatewayError) as exc:
+                logger.warning(
+                    "Index attempt deferred (%s), job=%s attempt=%s",
+                    exc.code if isinstance(exc, ModelGatewayError) else type(exc).__name__,
+                    lease.job_id,
+                    lease.attempt,
+                )
                 if lease.attempt < 3:
                     await self.repository.retry(lease)
                 else:
                     await self.repository.fail_index(lease, "outcome_unknown")
             except (ValueError, ProcessingIntegrityError):
                 await self.repository.fail_index(lease, "integrity_mismatch")
-            except IngestAuthorityDenied:
+            except IngestAuthorityDenied as exc:
+                logger.warning(
+                    "Index execution denied (%s), job=%s attempt=%s",
+                    str(exc),
+                    lease.job_id,
+                    lease.attempt,
+                )
                 await self.repository.fail_index(lease, "authority_denied")
             except (
                 SQLAlchemyError,
                 LostJobLeaseError,
                 SessionAuthorityUnavailable,
                 ProcessingCommitUnconfirmed,
-            ):
+            ) as exc:
                 logger.warning(
-                    "Index processing deferred to durable lease recovery",
+                    "Index processing deferred to durable lease recovery (%s), job=%s attempt=%s",
+                    type(exc).__name__,
+                    lease.job_id,
+                    lease.attempt,
                     extra={"job_id": lease.job_id},
                 )
                 return True

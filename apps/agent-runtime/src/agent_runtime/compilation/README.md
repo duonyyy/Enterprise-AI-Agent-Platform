@@ -21,7 +21,7 @@ Package `compilation/` được chỉ định chịu trách nhiệm xây dựng 
 - Tính toán mã băm biên dịch tất định để đảm bảo đồ thị thực thi có khả năng tái tạo (reproducible).
 
 **Phạm vi không thuộc về module:**
-- Thực thi đồ thị hoặc chuyển đổi trạng thái (thuộc sở hữu của `engines/` và `application/state_graph.py`).
+- Thực thi đồ thị hoặc chuyển đổi trạng thái (thuộc sở hữu của `engines/langgraph/` và `application/execution/`).
 - Cấp quyền thực thi công cụ (thuộc thẩm quyền của `tools/dispatcher.py`).
 - Xuất bản phiên bản Agent bất biến vào danh mục (thuộc thẩm quyền của `apps/control-api`).
 
@@ -76,7 +76,7 @@ AgentSpec (JSON) ──► Schema Validator ──► Dependency Resolver ──
 ## 7. Phụ thuộc & Tương tác liên module
 
 - Dự kiến import từ thư viện `agent_contracts` (`libs/python/agent-contracts`) để lấy các model Pydantic.
-- Dự kiến xuất các định nghĩa đồ thị đã biên dịch cho `engines/` hoặc `application/state_graph.py`.
+- Dự kiến xuất các định nghĩa đồ thị đã biên dịch cho `engines/langgraph/` và executor tại `application/execution/`.
 
 ---
 

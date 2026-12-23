@@ -39,13 +39,13 @@ export const Pagination: React.FC<PaginationProps> = ({
       <div>
         {totalItems !== undefined ? (
           <span>
-            Showing <strong style={{ color: "var(--text-secondary)" }}>{startItem}</strong> to{" "}
-            <strong style={{ color: "var(--text-secondary)" }}>{endItem}</strong> of{" "}
-            <strong style={{ color: "var(--text-secondary)" }}>{totalItems}</strong> items
+            Hiển thị <strong style={{ color: "var(--text-secondary)" }}>{startItem}</strong>–{" "}
+            <strong style={{ color: "var(--text-secondary)" }}>{endItem}</strong> trong{" "}
+            <strong style={{ color: "var(--text-secondary)" }}>{totalItems}</strong> kết quả
           </span>
         ) : (
           <span>
-            Page {currentPage} of {totalPages}
+            Trang {currentPage} / {totalPages}
           </span>
         )}
       </div>
@@ -56,9 +56,9 @@ export const Pagination: React.FC<PaginationProps> = ({
           size="sm"
           disabled={currentPage <= 1}
           onClick={() => onPageChange(currentPage - 1)}
-          aria-label="Previous page"
+          aria-label="Trang trước"
         >
-          Previous
+          Trước
         </Button>
         <span style={{ padding: "0 6px", color: "var(--text-secondary)", fontWeight: 500 }}>
           {currentPage} / {Math.max(1, totalPages)}
@@ -68,9 +68,9 @@ export const Pagination: React.FC<PaginationProps> = ({
           size="sm"
           disabled={currentPage >= totalPages}
           onClick={() => onPageChange(currentPage + 1)}
-          aria-label="Next page"
+          aria-label="Trang sau"
         >
-          Next
+          Sau
         </Button>
       </div>
     </nav>

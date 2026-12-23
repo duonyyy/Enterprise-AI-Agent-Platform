@@ -87,11 +87,11 @@ jobs:
           enable-cache: true
 
       - name: Install locked development dependencies
-        run: uv sync --all-packages --locked --group dev --extra text-processing
+        run: uv sync --all-packages --locked --group dev --extra text-processing --extra kafka-pilot
 
       - name: Verify Knowledge processing dependencies
         run: |
-          uv run --all-packages --extra text-processing python - <<'PY'
+          uv run --all-packages --extra text-processing --extra kafka-pilot python - <<'PY'
           from importlib.metadata import version
           from transformers import AutoTokenizer
           import markdown_it
@@ -103,6 +103,7 @@ jobs:
               "regex": "2026.9.29",
               "tokenizers": "0.22.2",
               "transformers": "5.10.2",
+              "confluent-kafka": "2.15.0",
           }
           for package, pinned in expected.items():
               observed = version(package)
@@ -113,6 +114,7 @@ jobs:
       - name: Prepare isolated storage test images
         run: |
           docker pull postgres:16-alpine
+          docker pull apache/kafka:3.7.0
           docker pull qdrant/qdrant:v1.9.0
           docker build -t enterprise-agent-platform-minio:2025-10-15 infra/minio
 
@@ -120,12 +122,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core
-          uv run --all-packages --extra text-processing python scripts/prepare_knowledge_ci.py --context default
+          uv run --all-packages --extra text-processing --extra kafka-pilot python scripts/prepare_knowledge_ci.py --context default
 
       - name: Validate compilation and database definitions
         run: |
-          uv run --all-packages --extra text-processing python -B -m compileall -q apps libs tests scripts
-          uv run --all-packages --extra text-processing python -B scripts/validate_database_schema.py
+          uv run --all-packages --extra text-processing --extra kafka-pilot python -B -m compileall -q apps libs tests scripts
+          uv run --all-packages --extra text-processing --extra kafka-pilot python -B scripts/validate_database_schema.py
 
       - name: Run Full Repository Tests
         env:
@@ -140,7 +142,7 @@ jobs:
           TEST_REDIS_URL: redis://localhost:6379/15
           TEST_REDIS_E2E_URL: redis://localhost:6379/14
         run: |
-          uv run --all-packages --extra text-processing pytest tests/contract/ tests/security/ tests/unit/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-tests.xml
+          uv run --all-packages --extra text-processing --extra kafka-pilot pytest tests/contract/ tests/security/ tests/unit/ tests/integration/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-tests.xml
 
       - name: Retain sanitized database test evidence
         if: always()
@@ -179,7 +181,7 @@ jobs:
           S3_SECRET_KEY: ci-app-s3-secret-key-at-least-16-chars
           E5_MODEL_SNAPSHOT: ./models
         run: |
-          uv run --all-packages --extra text-processing python -B scripts/run_migrations.py --write-bootstrap artifacts/evidence/local-bootstrap/01-migrations.sql
+          uv run --all-packages --extra text-processing --extra kafka-pilot python -B scripts/run_migrations.py --write-bootstrap artifacts/evidence/local-bootstrap/01-migrations.sql
           mkdir -p models
           docker compose -f infra/compose/docker-compose.dev.yml config --quiet
           docker compose -f infra/compose/docker-compose.dev.yml build minio control-api agent-runtime jobs-worker

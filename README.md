@@ -187,6 +187,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\local-start.ps1 -Profiles kaf
 powershell -ExecutionPolicy Bypass -File .\scripts\local-start.ps1 -Profiles worker
 ```
 
+The [Knowledge publication Kafka pilot](infra/compose/knowledge-kafka-pilot.md) forwards Publish events through a separate, opt-in Jobs Worker mode.
+
 ### 5. Stop the stack while preserving data
 
 ```powershell

@@ -32,6 +32,7 @@ from jobs_worker.worker import JobWorker, parse_bool_env
 from .bilingual_ocr import BilingualRasterSandbox
 from .index_consumer import IndexConsumer, _index_io
 from .index_repository import IndexRepository
+from .maintenance import KnowledgeMaintenance
 from .office_consumer import OfficeProcessingConsumer
 from .office_sandbox import OfficeSandbox
 from .pdf_consumer import PdfProcessingConsumer
@@ -40,6 +41,7 @@ from .pdf_ocr_sandbox import PdfOcrSandbox
 from .pdf_sandbox import PdfSandbox
 from .processing_repository import ProcessingRepository
 from .processing_storage import ProcessingObjects, ProcessingStorage
+from .purge import KnowledgePurge
 from .text_adapters import LocalE5Tokenizer, UnicodeGraphemes
 from .text_consumer import TextProcessingConsumer
 from .text_sandbox import TextSandbox
@@ -144,7 +146,14 @@ def _keys(
 async def worker_resources() -> AsyncIterator[JobWorker]:
     enabled = {parser: parse_bool_env(flag, default=False) for parser, flag in PARSER_FLAGS.items()}
     index_enabled = parse_bool_env("KNOWLEDGE_INDEX_PROCESSING_ENABLED", default=False)
-    if not any(enabled.values()) and not index_enabled:
+    rebuild_enabled = parse_bool_env("KNOWLEDGE_REBUILD_ENABLED", default=False)
+    purge_enabled = parse_bool_env("KNOWLEDGE_PURGE_ENABLED", default=False)
+    if (
+        not any(enabled.values())
+        and not index_enabled
+        and not rebuild_enabled
+        and not purge_enabled
+    ):
         worker = JobWorker.from_environment()
         try:
             yield worker
@@ -326,12 +335,73 @@ async def worker_resources() -> AsyncIterator[JobWorker]:
                 model_config_id=config.model_config_id,
                 collection=config.collection,
             )
+        maintenance = None
+        if rebuild_enabled:
+            if config.collection is None:
+                raise KnowledgeWorkerConfigurationError("maintenance_collection_unconfigured")
+            repair_index = QdrantVectorIndex(
+                url=os.environ.get("KNOWLEDGE_QDRANT_URL", ""),
+                collection=config.collection,
+                api_key=os.environ.get("KNOWLEDGE_QDRANT_API_KEY") or None,
+            )
+            pending.push_async_callback(_index_io, repair_index.close)
+            maintenance = KnowledgeMaintenance(
+                factory,
+                tenant,
+                workspace,
+                common["cipher"],
+                sessions,
+                ProcessingObjects(store),
+                repair_index,
+            )
+        purge = None
+        if purge_enabled:
+            if config.collection is None:
+                raise KnowledgeWorkerConfigurationError("purge_collection_unconfigured")
+            try:
+                purge_database = make_url(os.environ.get("KNOWLEDGE_PURGE_DATABASE_URL", ""))
+                if purge_database.drivername not in {"postgresql", "postgresql+psycopg"}:
+                    raise ValueError
+            except ValueError:
+                raise KnowledgeWorkerConfigurationError("purge_database_unconfigured") from None
+            purge_engine = create_async_engine(
+                purge_database.set(drivername="postgresql+asyncpg"),
+                hide_parameters=True,
+                pool_pre_ping=True,
+                pool_size=1,
+                max_overflow=0,
+                connect_args={
+                    "timeout": 5,
+                    "server_settings": {"role": "platform_knowledge_purge"},
+                },
+            )
+            resources.push_async_callback(purge_engine.dispose)
+            purge_index = QdrantVectorIndex(
+                url=os.environ.get("KNOWLEDGE_QDRANT_URL", ""),
+                collection=config.collection,
+                api_key=os.environ.get("KNOWLEDGE_QDRANT_API_KEY") or None,
+            )
+            pending.push_async_callback(_index_io, purge_index.close)
+            purge = KnowledgePurge(
+                async_sessionmaker(purge_engine, expire_on_commit=False),
+                tenant,
+                workspace,
+                store,
+                purge_index,
+            )
+            async with purge.transaction() as session:
+                await purge._role(session)
+            continuation = os.environ.get("KNOWLEDGE_PURGE_CONTINUE_DOCUMENT_ID", "")
+            if continuation:
+                await purge.continue_claim(UUID(continuation))
         worker = JobWorker.from_environment(
             text_processing=text,
             office_processing=office,
             pdf_processing=pdf,
             pdf_ocr_processing=ocr,
             index_processing=index_consumer,
+            knowledge_maintenance=maintenance,
+            knowledge_purge=purge,
         )
         # Consumers now own their sandbox/index clients. On construction failure,
         # pending closes them; on success worker closes them before other resources.

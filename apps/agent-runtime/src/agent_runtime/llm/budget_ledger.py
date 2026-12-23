@@ -45,6 +45,7 @@ class BudgetReservationRequest:
     run_id: UUID | None = None
     job_id: UUID | None = None
     expires_at: datetime | None = None
+    query_base_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +179,7 @@ class PostgresModelBudgetLedger:
                 await session.execute(
                     text(
                         """
-                    SELECT id, status, request_hash, caller_kind, caller_id, model_config_id,
+                    SELECT id, status, request_hash, caller_kind, caller_id, model_config_id, query_base_id,
                            reserved_cost_usd
                     FROM ops.model_reservations
                     WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id
@@ -202,6 +203,7 @@ class PostgresModelBudgetLedger:
                 or existing["caller_kind"] != request.caller_kind
                 or existing["caller_id"] != request.caller_id
                 or existing["model_config_id"] != request.model_config_id
+                or existing["query_base_id"] != request.query_base_id
             ):
                 raise IdempotencyConflictError()
             attempt_id: UUID = (
@@ -254,12 +256,12 @@ class PostgresModelBudgetLedger:
                 """
                 INSERT INTO ops.model_reservations (
                     tenant_id, workspace_id, id, operation_key, request_hash,
-                    caller_kind, caller_id, model_config_id, budget_id, run_id, job_id,
+                    caller_kind, caller_id, model_config_id, budget_id, run_id, job_id, query_base_id,
                     reserved_tokens, reserved_cost_usd, pricing_snapshot,
                     pricing_version, expires_at
                 ) VALUES (
                     :tenant_id, :workspace_id, :reservation_id, :operation_key, :request_hash,
-                    :caller_kind, :caller_id, :model_config_id, :budget_id, :run_id, :job_id,
+                    :caller_kind, :caller_id, :model_config_id, :budget_id, :run_id, :job_id, :query_base_id,
                     :reserved_tokens, :reserved_cost_usd, CAST(:pricing_snapshot AS jsonb),
                     :pricing_version, :expires_at
                 )
@@ -277,6 +279,7 @@ class PostgresModelBudgetLedger:
                 "budget_id": budget["id"],
                 "run_id": request.run_id,
                 "job_id": request.job_id,
+                "query_base_id": request.query_base_id,
                 "reserved_tokens": request.envelope.worst_case_tokens,
                 "reserved_cost_usd": request.envelope.worst_case_cost_usd,
                 "pricing_snapshot": self._json(request.envelope.pricing_snapshot),
@@ -1069,7 +1072,15 @@ class PostgresModelBudgetLedger:
             c not in "0123456789abcdef" for c in request.request_hash
         ):
             raise ValueError("request_hash must be a lowercase SHA-256 hex digest")
-        if request.run_id is None and request.job_id is None:
+        if request.query_base_id is not None:
+            if (
+                request.run_id is not None
+                or request.job_id is not None
+                or request.caller_kind != "user"
+                or not request.operation_key.startswith("knowledge-query:")
+            ):
+                raise ValueError("Invalid knowledge query association")
+        elif request.run_id is None and request.job_id is None:
             raise ValueError("A model reservation must be anchored to a real run or job")
 
     async def _locked_reservation(

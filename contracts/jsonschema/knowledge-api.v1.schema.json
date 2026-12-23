@@ -497,6 +497,7 @@
                 "index_integrity",
                 "lease_lost",
                 "authority_denied",
+                "authority_expired",
                 "document_deleted",
                 "attempts_exhausted",
                 "idempotency_hash_conflict",
@@ -633,6 +634,7 @@
                   "index_integrity",
                   "lease_lost",
                   "authority_denied",
+                  "authority_expired",
                   "document_deleted",
                   "attempts_exhausted",
                   "idempotency_hash_conflict",
@@ -740,6 +742,7 @@
                 "index_integrity",
                 "lease_lost",
                 "authority_denied",
+                "authority_expired",
                 "document_deleted",
                 "attempts_exhausted",
                 "idempotency_hash_conflict",
@@ -875,6 +878,7 @@
                   "index_integrity",
                   "lease_lost",
                   "authority_denied",
+                  "authority_expired",
                   "document_deleted",
                   "attempts_exhausted",
                   "idempotency_hash_conflict",
@@ -1300,6 +1304,7 @@
                 "index_integrity",
                 "lease_lost",
                 "authority_denied",
+                "authority_expired",
                 "document_deleted",
                 "attempts_exhausted",
                 "idempotency_hash_conflict",
@@ -1344,6 +1349,730 @@
       "required": [
         "detail",
         "request_id"
+      ],
+      "additionalProperties": false
+    },
+    "KnowledgeVersionPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "document_id",
+        "revision",
+        "published_version_id",
+        "serving_version_id",
+        "publication_suspended",
+        "items",
+        "next_cursor"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "published_version_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "serving_version_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publication_suspended": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "version_id",
+              "version",
+              "status",
+              "created_at",
+              "published_at",
+              "latest_ingestion_job"
+            ],
+            "properties": {
+              "version_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "status": {
+                "enum": [
+                  "draft",
+                  "ingesting",
+                  "ready",
+                  "published",
+                  "superseded",
+                  "failed"
+                ]
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "published_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "latest_ingestion_job": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ingestion_job_id",
+                      "status",
+                      "stage",
+                      "attempt",
+                      "error_code",
+                      "finished_at"
+                    ],
+                    "properties": {
+                      "ingestion_job_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "status": {
+                        "enum": [
+                          "queued",
+                          "running",
+                          "succeeded",
+                          "failed"
+                        ]
+                      },
+                      "stage": {
+                        "enum": [
+                          "queued",
+                          "parse",
+                          "chunk",
+                          "embed",
+                          "index",
+                          "verify",
+                          "terminal"
+                        ]
+                      },
+                      "attempt": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 3
+                      },
+                      "error_code": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "unsupported_format",
+                              "mime_mismatch",
+                              "checksum_mismatch",
+                              "invalid_encoding",
+                              "empty_document",
+                              "corrupt_document",
+                              "unsupported_content",
+                              "parser_limit",
+                              "dependency_unavailable",
+                              "incomplete_extraction",
+                              "embedding_limit",
+                              "model_outcome_unknown",
+                              "index_integrity",
+                              "lease_lost",
+                              "authority_denied",
+                              "authority_expired",
+                              "document_deleted",
+                              "attempts_exhausted",
+                              "idempotency_hash_conflict",
+                              "receipt_in_progress",
+                              "receipt_expired",
+                              "version_not_ready",
+                              "unsafe_retry",
+                              "publication_incomplete",
+                              "restore_unavailable",
+                              "restore_not_ready",
+                              "purge_in_progress",
+                              "stale_version",
+                              "revision_required",
+                              "revision_stale",
+                              "invalid_request",
+                              "not_found",
+                              "forbidden",
+                              "unauthenticated",
+                              "quota_exceeded",
+                              "retrieval_capacity_exceeded",
+                              "backend_unavailable"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "finished_at": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "KnowledgeLifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_id",
+        "base_id",
+        "revision",
+        "deleted_at",
+        "restore_until",
+        "purged_at",
+        "publication_suspended",
+        "state",
+        "restore_eligible_by_time"
+      ],
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "deleted_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restore_until": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "purged_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publication_suspended": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "deleted",
+            "purge_claimed",
+            "purged"
+          ]
+        },
+        "restore_eligible_by_time": {
+          "type": "boolean"
+        }
+      }
+    },
+    "KnowledgeRestoreRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "KnowledgeLifecycleEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "document_id",
+        "revision",
+        "deletion_epoch",
+        "action"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "deletion_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "enum": [
+            "deleted",
+            "restored"
+          ]
+        }
+      }
+    },
+    "KnowledgeRetryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "reason": {
+          "enum": [
+            "retry_failed",
+            "reauthorize_expired"
+          ]
+        }
+      }
+    },
+    "KnowledgeRetryEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "workspace_id",
+        "document_version_id",
+        "ingestion_job_id",
+        "revision"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ingestion_job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "KnowledgeRetentionPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "data_class",
+        "retention_days",
+        "legal_hold",
+        "revision"
+      ],
+      "properties": {
+        "data_class": {
+          "const": "knowledge_content"
+        },
+        "retention_days": {
+          "const": 30
+        },
+        "legal_hold": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "KnowledgeRetentionUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "legal_hold",
+        "change_ref"
+      ],
+      "properties": {
+        "legal_hold": {
+          "type": "boolean"
+        },
+        "change_ref": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "KnowledgeMaintenanceOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "leased",
+            "done",
+            "dead"
+          ]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "error_code": {
+          "enum": [
+            null,
+            "attempts_exhausted",
+            "authority_denied",
+            "stale_version",
+            "backend_unavailable",
+            "index_integrity"
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "operation_id",
+        "document_id",
+        "document_version_id",
+        "status",
+        "attempt",
+        "error_code",
+        "created_at",
+        "completed_at"
+      ]
+    },
+    "KnowledgePurgePoint": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "chunk": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "point": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "version",
+        "chunk",
+        "point",
+        "content_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "KnowledgePurgePlan": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "tenant": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "base": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "claim": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "policy_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "maxItems": 10000
+        },
+        "mode": {
+          "enum": [
+            "Enabled",
+            "Suspended",
+            "Unversioned"
+          ]
+        },
+        "bucket": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 63
+        },
+        "collection": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,100}$"
+        },
+        "objects": {
+          "type": "array",
+          "maxItems": 100000,
+          "uniqueItems": true,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            ],
+            "items": false,
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "points": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/KnowledgePurgePoint"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "schema_version",
+        "tenant",
+        "workspace",
+        "base",
+        "document",
+        "claim",
+        "generation",
+        "policy_revision",
+        "epoch",
+        "revision",
+        "versions",
+        "mode",
+        "bucket",
+        "collection",
+        "objects",
+        "points"
+      ],
+      "additionalProperties": false
+    },
+    "KnowledgePurgeJournal": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "claim": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "plan_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "confirmed_prefix": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "claim",
+        "plan_sha256",
+        "confirmed_prefix"
+      ],
+      "additionalProperties": false
+    },
+    "KnowledgeWritePermit": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "token": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "token",
+        "epoch",
+        "target",
+        "sha256",
+        "size_bytes"
       ],
       "additionalProperties": false
     }

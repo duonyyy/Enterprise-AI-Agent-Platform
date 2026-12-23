@@ -106,21 +106,21 @@ export function AgentCreateModal({
     const errors: Record<string, string> = {};
 
     if (!trimmedName) {
-      errors.name = "Vui lòng nhập tên hiển thị của Tác tử AI.";
+      errors.name = "Nhập tên hiển thị của Agent.";
     }
 
     if (!trimmedSlug) {
-      errors.slug = "Vui lòng nhập định danh Slug kỹ thuật.";
+      errors.slug = "Nhập slug cho Agent.";
     } else if (!/^[a-z0-9_-]+$/.test(trimmedSlug)) {
       errors.slug = "Định danh Slug chỉ được chứa chữ thường không dấu, số, gạch ngang và gạch dưới.";
     }
 
     if (!trimmedInstructions) {
-      errors.instructions = "Vui lòng nhập chỉ lệnh Persona (Persona Instructions).";
+      errors.instructions = "Nhập hướng dẫn cho Agent.";
     }
 
     if (!trimmedModelRef) {
-      errors.modelRef = "Vui lòng nhập tham chiếu Mô hình (Model Reference).";
+      errors.modelRef = "Nhập UUID của Model Config trong Workspace này.";
     }
 
     const stepsNum = Number(maxSteps);
@@ -190,8 +190,8 @@ export function AgentCreateModal({
     <Modal
       isOpen={isOpen}
       onClose={handleSafeClose}
-      title="Tạo Bản nháp Tác tử AI (Create Agent Draft)"
-      description="Khởi tạo bản nháp với cấu hình AgentSpec đầy đủ. Ràng buộc mô hình và công cụ sẽ được xác thực tại Bước 04-B."
+      title="Tạo bản nháp Agent"
+      description="Bản nháp chưa được xuất bản. Sau khi tạo, mở Chỉnh sửa để kiểm tra cấu hình và các phụ thuộc."
       maxWidth="560px"
       footer={
         <>
@@ -216,10 +216,10 @@ export function AgentCreateModal({
         </>
       }
     >
-      <form id="create-agent-form" onSubmit={handleSubmit} className="modal-form-vertical">
+      <form id="create-agent-form" onSubmit={handleSubmit} className="modal-form-vertical" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
         <Input
           id="new-agent-name"
-          label="Tên hiển thị Agent (Display Name) *"
+          label="Tên Agent *"
           placeholder="Ví dụ: Trợ lý Soạn thảo Báo giá"
           value={name}
           onChange={(e) => handleNameChange(e.target.value)}
@@ -230,18 +230,18 @@ export function AgentCreateModal({
 
         <Input
           id="new-agent-slug"
-          label="Định danh Kỹ thuật (Technical Slug) *"
+          label="Slug *"
           placeholder="tro-ly-soan-thao-bao-gia"
           value={slug}
           onChange={(e) => handleSlugChange(e.target.value)}
-          helperText="Chữ thường không dấu, số và gạch ngang (bất biến sau khi tạo)."
+          helperText="Tự điền từ tên Agent. Có thể sửa trước khi tạo; dùng chữ thường không dấu, số, gạch ngang hoặc gạch dưới. Slug không đổi sau khi tạo."
           errorText={validationErrors.slug}
           required
         />
 
-        <div className="form-field-group">
+        <div className="form-field-group" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
           <label htmlFor="agent-instructions" className="form-field-label">
-            Chỉ lệnh Persona (Instructions) *
+            Hướng dẫn cho Agent *
           </label>
           <textarea
             id="agent-instructions"
@@ -261,10 +261,13 @@ export function AgentCreateModal({
             }}
             required
             aria-required="true"
+            aria-invalid={Boolean(validationErrors.instructions)}
+            aria-describedby={validationErrors.instructions ? "agent-instructions-error" : undefined}
             className="form-textarea-control"
+            style={{ width: "100%", padding: "10px 12px", border: "1px solid var(--border-strong)", borderRadius: "var(--radius-sm)", font: "inherit", resize: "vertical" }}
           />
           {validationErrors.instructions && (
-            <span className="form-field-error" role="alert">
+            <span id="agent-instructions-error" className="form-field-error" role="alert">
               {validationErrors.instructions}
             </span>
           )}
@@ -272,8 +275,8 @@ export function AgentCreateModal({
 
         <Input
           id="new-model-ref"
-          label="Tham chiếu Mô hình (Model Config UUID) *"
-          placeholder="Ví dụ UUID: 00000000-0000-0000-0000-000000000000"
+          label="Model Config UUID *"
+          placeholder="Nhập UUID của cấu hình mô hình"
           value={modelRef}
           onChange={(e) => {
             setModelRef(e.target.value);
@@ -286,21 +289,22 @@ export function AgentCreateModal({
               });
             }
           }}
-          helperText="Nhập UUID của Model Config đang hoạt động trong Workspace để vượt qua bước kiểm tra và xuất bản (bản nháp vẫn có thể lưu khi chưa đủ phụ thuộc)."
+          helperText="Nhập UUID do người quản trị mô hình cung cấp. Studio chưa có bộ chọn Model Config. Có thể lưu bản nháp với tham chiếu chưa phân giải; trước khi xuất bản, cấu hình phải hợp lệ và đang hoạt động trong Workspace này."
           errorText={validationErrors.modelRef}
           required
         />
 
-        <div className="form-row-2col">
-          <div className="form-field-group">
+        <div className="form-row-2col" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(180px, 100%), 1fr))", gap: "16px" }}>
+          <div className="form-field-group" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
             <label htmlFor="agent-mode" className="form-field-label">
-              Chế độ thực thi (Mode)
+              Chế độ thực thi
             </label>
             <select
               id="agent-mode"
               value={mode}
               onChange={(e) => setMode(e.target.value as ExecutionMode)}
               className="form-select-control"
+              style={{ width: "100%", minHeight: "34px", border: "1px solid var(--border-strong)", borderRadius: "var(--radius-sm)", background: "var(--bg-surface)", color: "var(--text-primary)", padding: "6px 10px" }}
             >
               <option value="fixed_plan">fixed_plan (Đang hỗ trợ)</option>
               <option value="planner_based" disabled>
@@ -312,10 +316,10 @@ export function AgentCreateModal({
             </select>
           </div>
 
-          <div className="form-field-group">
+          <div className="form-field-group" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
             <Input
               id="new-max-steps"
-              label="Số bước tối đa (Max Steps) *"
+              label="Số bước tối đa *"
               type="number"
               min={1}
               max={50}
@@ -336,8 +340,8 @@ export function AgentCreateModal({
           </div>
         </div>
 
-        <div className="form-row-2col">
-          <div className="form-field-group">
+        <div className="form-row-2col" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(180px, 100%), 1fr))", gap: "16px" }}>
+          <div className="form-field-group" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
             <Input
               id="new-max-walltime"
               label="Thời gian tối đa (giây) *"
@@ -361,10 +365,10 @@ export function AgentCreateModal({
             />
           </div>
 
-          <div className="form-field-group">
+          <div className="form-field-group" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
             <Input
               id="new-max-tokens"
-              label="Ngân sách Token tối đa *"
+              label="Giới hạn token *"
               type="number"
               min={1000}
               max={128000}
@@ -380,6 +384,7 @@ export function AgentCreateModal({
                   });
                 }
               }}
+              helperText="Token là đơn vị mô hình dùng để tính độ dài văn bản, không phải số ký tự."
               errorText={validationErrors.maxTokens}
               required
             />

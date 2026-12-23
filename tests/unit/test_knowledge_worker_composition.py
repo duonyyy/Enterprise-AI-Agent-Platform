@@ -117,7 +117,12 @@ def test_ingest_key_resolves_only_for_exact_scope_and_purpose(tmp_path, monkeypa
 
 
 def clear_flags(monkeypatch):
-    for flag in [*PARSER_FLAGS.values(), "KNOWLEDGE_INDEX_PROCESSING_ENABLED"]:
+    for flag in [
+        *PARSER_FLAGS.values(),
+        "KNOWLEDGE_INDEX_PROCESSING_ENABLED",
+        "KNOWLEDGE_REBUILD_ENABLED",
+        "KNOWLEDGE_PURGE_ENABLED",
+    ]:
         monkeypatch.setenv(flag, "false")
 
 
@@ -142,9 +147,13 @@ def test_disabled_knowledge_keeps_existing_worker_lifecycle(monkeypatch):
     assert events == ["work", "stop", "close"]
 
 
-def test_enabled_knowledge_without_config_stops_before_worker_construction(monkeypatch):
+@pytest.mark.parametrize(
+    "flag",
+    ["KNOWLEDGE_INDEX_PROCESSING_ENABLED", "KNOWLEDGE_REBUILD_ENABLED", "KNOWLEDGE_PURGE_ENABLED"],
+)
+def test_enabled_knowledge_without_config_stops_before_worker_construction(monkeypatch, flag):
     clear_flags(monkeypatch)
-    monkeypatch.setenv("KNOWLEDGE_INDEX_PROCESSING_ENABLED", "true")
+    monkeypatch.setenv(flag, "true")
     monkeypatch.delenv("KNOWLEDGE_WORKER_CONFIG_PATH", raising=False)
 
     def forbidden_factory(**kwargs):

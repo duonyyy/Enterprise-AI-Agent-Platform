@@ -11,8 +11,8 @@ When to use each design sub-skill.
 | ui-styling | Component implementation | SKILL.md + 7 references + 2 scripts |
 | logo-design | AI logo generation (55 styles, 30 palettes) | SKILL.md + 4 references + 2 scripts |
 | cip-design | Corporate Identity Program (50 deliverables) | SKILL.md + 3 references + 3 scripts |
-| slides | HTML presentations with Chart.js | SKILL.md + 4 references |
-| banner-design | Banners for social, ads, web, print (22 styles) | SKILL.md + 1 reference |
+| design (built-in slides) | HTML presentations | references/slides-create.md |
+| design (built-in banners) | Banners and headers | references/banner-sizes-and-styles.md |
 | icon-design | SVG icon generation (15 styles, Gemini 3.1 Pro) | SKILL.md + 1 reference + 1 script |
 
 ## Routing by Task Type
@@ -63,7 +63,7 @@ When to use each design sub-skill.
 - Render HTML presentations from CIP mockups
 
 ### Presentation Tasks
-**→ slides**
+**→ design: references/slides-create.md**
 
 - Create strategic HTML presentations
 - Data visualization with Chart.js
@@ -71,7 +71,7 @@ When to use each design sub-skill.
 - Use layout patterns and design tokens
 
 ### Banner Design Tasks
-**→ banner-design**
+**→ design: references/banner-sizes-and-styles.md**
 
 - Design banners for social media (Facebook, Twitter, LinkedIn, YouTube, Instagram)
 - Create ad banners (Google Ads, Meta Ads)
@@ -100,12 +100,12 @@ When to use each design sub-skill.
 | "How do I add dark mode?" | ui-styling |
 | "Create a logo for my brand" | logo-design |
 | "Generate business card mockups" | cip-design |
-| "Create a pitch deck" | slides |
+| "Create a pitch deck" | design (built-in slides) |
 | "Design brand identity package" | cip-design |
 | "What logo style fits my industry?" | logo-design |
-| "Design a Facebook cover" | banner-design |
-| "Create ad banners for Google" | banner-design |
-| "Make a website hero banner" | banner-design |
+| "Design a Facebook cover" | design (built-in banners) |
+| "Create ad banners for Google" | design (built-in banners) |
+| "Make a website hero banner" | design (built-in banners) |
 | "Generate a settings icon" | icon-design |
 | "Create SVG icons for my app" | icon-design |
 | "Design an icon set" | icon-design |
@@ -190,10 +190,10 @@ Use **brand + design-system + ui-styling** when:
 Use **logo-design + cip-design** when:
 - Complete brand identity package with deliverable mockups
 
-Use **logo-design + cip-design + slides** when:
+Use **logo-design + cip-design + design (built-in slides)** when:
 - Brand pitch: generate logo, create CIP mockups, build pitch deck
 
-Use **banner-design + brand** when:
+Use **design (built-in banners) + brand** when:
 - Social media presence: branded banners across all platforms
 
 Use **icon-design + design-system** when:

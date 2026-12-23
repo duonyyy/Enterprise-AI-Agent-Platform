@@ -69,6 +69,8 @@ PR_SUITES: dict[str, tuple[str, ...]] = {
 MANUAL_TESTS = frozenset(
     {
         "test_knowledge_index_publish_real.py",
+        "test_knowledge_publication_kafka_real.py",
+        "test_knowledge_reliability_real.py",
         "test_agent_receipt_restore_real_postgres.py",
         "test_e5_embedding.py",
         "test_e5_real_adapter.py",

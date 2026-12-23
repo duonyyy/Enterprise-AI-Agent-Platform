@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useState, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Button, BrandIcon } from "@enterprise/ui";
+import { Button } from "@enterprise/ui";
 import { defaultApiClient, CurrentUserResponse, ApiClientError } from "@enterprise/api-client";
 
 function broadcastLogout() {
@@ -60,24 +60,25 @@ function LoginForm() {
   const bootstrapUser = useCallback(() => {
     // Check error & info query parameters
     const err = searchParams?.get("error");
-    const desc = searchParams?.get("error_description");
     const loggedOut = searchParams?.get("logged_out");
     const reauthRequested = searchParams?.get("reauth") === "1" || searchParams?.get("reauth") === "true";
 
     if (err === "session_expired") {
       setErrorMessage("Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.");
     } else if (err === "logout_degraded") {
-      setErrorMessage("Đã xóa phiên trên trình duyệt, nhưng máy chủ tạm thời chưa thể xác nhận thu hồi phiên tập trung (503).");
+      setErrorMessage("Chưa xác nhận được việc đăng xuất trên máy chủ. Nếu dùng máy dùng chung, hãy đóng trình duyệt và liên hệ quản trị viên để kiểm tra phiên đăng nhập.");
     } else if (err === "handoff_binding_mismatch") {
       setErrorMessage("Phiên nhận lời mời không khớp với trình duyệt hiện tại. Vui lòng mở lại liên kết lời mời từ email.");
     } else if (err === "unauthorized" || err === "auth_failed") {
       setErrorMessage("Xác thực không thành công hoặc phiên làm việc đã bị thu hồi.");
+    } else if (err === "workspace_access_revoked") {
+      setErrorMessage("Bạn không còn quyền truy cập Workspace. Liên hệ Owner hoặc Admin để kiểm tra quyền truy cập.");
     } else if (err) {
-      setErrorMessage(desc ? `Lỗi xác thực: ${desc}` : `Đăng nhập không thành công (${err}).`);
+      setErrorMessage("Chưa đăng nhập được. Thử đăng nhập lại; nếu lỗi tiếp diễn, liên hệ quản trị viên.");
     }
 
     if (reauthRequested && !err) {
-      setInfoMessage("Vui lòng xác thực lại qua Identity Provider để tiếp tục chấp nhận lời mời.");
+      setInfoMessage("Đăng nhập lại bằng tài khoản được mời để tiếp tục nhận lời mời.");
     }
 
     if (loggedOut === "1" && !err) {
@@ -127,7 +128,7 @@ function LoginForm() {
       .catch((err: unknown) => {
         setCurrentUser(null);
         if (err instanceof ApiClientError && err.status !== 401) {
-          setErrorMessage("Dịch vụ xác thực hoặc máy chủ đang gián đoạn (503). Vui lòng thử lại sau.");
+          setErrorMessage("Chưa kiểm tra được phiên đăng nhập. Vui lòng thử lại sau.");
         }
       });
   }, [router, searchParams]);
@@ -170,11 +171,7 @@ function LoginForm() {
       }
     } catch (err: unknown) {
       setIsLoading(false);
-      setErrorMessage(
-        err instanceof Error
-          ? `Không thể kết nối tới Identity Provider: ${err.message}`
-          : "Không thể khởi tạo phiên đăng nhập OIDC."
-      );
+      setErrorMessage("Chưa mở được trang đăng nhập của tổ chức. Thử lại; nếu lỗi tiếp diễn, liên hệ quản trị viên.");
     }
   };
 
@@ -191,7 +188,7 @@ function LoginForm() {
       broadcastLogout();
       setCurrentUser(null);
       if (err instanceof ApiClientError && err.status === 503) {
-        setErrorMessage("Đã xóa phiên trên trình duyệt, nhưng máy chủ tạm thời chưa thể xác nhận thu hồi phiên tập trung (503).");
+        setErrorMessage("Chưa xác nhận được việc đăng xuất trên máy chủ. Nếu dùng máy dùng chung, hãy đóng trình duyệt và liên hệ quản trị viên để kiểm tra phiên đăng nhập.");
       } else {
         setErrorMessage("Lỗi khi đăng xuất.");
       }
@@ -259,7 +256,7 @@ function LoginForm() {
               Enterprise Agent Studio
             </h1>
             <p style={{ fontSize: "13px", color: "var(--text-muted)", margin: "6px 0 0 0" }}>
-              Hệ thống Quản trị &amp; Điều phối Tác tử AI Doanh nghiệp
+              Đăng nhập để quản lý Agent trong Workspace của bạn.
             </p>
           </div>
         </div>
@@ -320,7 +317,7 @@ function LoginForm() {
               <strong>Đã xác thực:</strong> {currentUser.display_name || currentUser.email_normalized || currentUser.subject}
             </div>
             <div>
-              Tài khoản của bạn chưa thuộc bất kỳ Không gian làm việc (Workspace) nào. Vui lòng liên hệ Quản trị viên để được cấp quyền hoặc kiểm tra hộp thư lời mời.
+              Tài khoản của bạn chưa có Workspace. Mở liên kết lời mời trong email hoặc liên hệ quản trị viên để được mời vào Workspace.
             </div>
             <Button variant="secondary" size="sm" onClick={handleLogout} isLoading={isLoading}>
               Đăng xuất
@@ -338,61 +335,17 @@ function LoginForm() {
               isLoading={isLoading}
               style={{ width: "100%", height: "46px", fontSize: "14px", fontWeight: 600 }}
             >
-              Đăng nhập qua Enterprise SSO (OIDC)
+              {searchParams?.get("reauth") === "1" || searchParams?.get("reauth") === "true" ? "Đăng nhập lại qua SSO" : "Đăng nhập qua SSO"}
             </Button>
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                textAlign: "center",
-                color: "var(--text-muted)",
-                fontSize: "12px",
-                gap: "12px",
-              }}
-            >
-              <div style={{ flex: 1, height: "1px", backgroundColor: "var(--border-subtle)" }} />
-              <span>Giao thức Chuẩn Doanh nghiệp</span>
-              <div style={{ flex: 1, height: "1px", backgroundColor: "var(--border-subtle)" }} />
-            </div>
-
-            <div
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                border: "1px solid var(--border-subtle)",
-                borderRadius: "var(--radius-md)",
-                padding: "12px 14px",
-                fontSize: "12px",
-                color: "var(--text-secondary)",
-                lineHeight: 1.5,
-              }}
-            >
-              <div>• Chuẩn xác thực: <strong>OpenID Connect (OIDC)</strong></div>
-              <div>• Bảo vệ mã ủy quyền: <strong>PKCE S256 (RFC 7636)</strong></div>
-              <div>• Phiên làm việc: <strong>HTTP-Only Secure Cookie</strong></div>
-            </div>
+            <p style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5, margin: 0 }}>
+              Bạn sẽ được chuyển đến trang đăng nhập của tổ chức, rồi quay lại Studio.
+              Dùng tài khoản đã được cấp quyền vào Workspace.
+            </p>
           </div>
         )}
 
-        {/* Security & Compliance Notice */}
-        <div
-          style={{
-            borderTop: "1px solid var(--border-subtle)",
-            paddingTop: "16px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "8px",
-            textAlign: "center",
-            fontSize: "11px",
-            color: "var(--text-muted)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "6px" }}>
-            <BrandIcon name="safety-shield" size={14} color="var(--color-primary)" />
-            <span>Bảo mật Zero-Trust &amp; Phân quyền RBAC</span>
-          </div>
-          <div>Bản phân phối Doanh nghiệp Miễn phí (Free SaaS) — Không yêu cầu thanh toán.</div>
-        </div>
+
       </div>
     </div>
   );

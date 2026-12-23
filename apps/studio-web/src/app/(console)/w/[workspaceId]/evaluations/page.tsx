@@ -8,22 +8,21 @@ export default function EvaluationsPage({
 }: {
   params: { workspaceId: string };
 }) {
-  const workspaceId = params.workspaceId || "default";
+  const workspaceId = params.workspaceId;
 
   return (
     <div>
       <PageHeader
-        title="Bảng điều khiển Đánh giá & Kiểm định (Eval Dashboard)"
-        description="Đo lường độ chính xác câu trả lời, tỷ lệ ảo giác (hallucination rate), mức độ bao phủ trích dẫn nguồn và phân tích độ trễ."
+        title="Evaluations"
+        description="Kết quả đánh giá chất lượng và hiệu năng của Agent."
         breadcrumbs={[
-          { label: "Không gian làm việc", href: `/w/${workspaceId}/overview` },
-          { label: "Đánh giá & Kiểm định", isCurrent: true },
+          { label: "Workspace", href: `/w/${workspaceId}/overview` },
+          { label: "Evaluations", isCurrent: true },
         ]}
       />
-
       <EmptyState
-        title="Dữ liệu Kiểm định Đang được Kết nối"
-        description="Bảng điều khiển đánh giá theo SPEC-EVAL-001 đang tích hợp với bộ đo lường Ops Metric và sẽ hiển thị khi các bộ dữ liệu kiểm thử hoàn tất chạy thử nghiệm."
+        title="Chưa kết nối kết quả đánh giá"
+        description="Studio chưa tải kết quả đánh giá của Workspace này. Chưa có số liệu để hiển thị tại màn hình này."
       />
     </div>
   );
