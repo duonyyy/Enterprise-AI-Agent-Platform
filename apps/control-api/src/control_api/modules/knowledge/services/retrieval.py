@@ -122,7 +122,15 @@ class RetrievalService(SourceReader):
             await asyncio.to_thread(score, batch)
         return {ch.point_id: (pin, j) for j, ch in enumerate(chunks)}
 
-    async def search(self, actor: Actor, base: UUID, request: SearchRequest) -> Payload:
+    async def search(
+        self,
+        actor: Actor,
+        base: UUID,
+        request: SearchRequest,
+        *,
+        query_id: UUID | None = None,
+        run_identity: tuple[UUID, UUID] | None = None,
+    ) -> Payload:
         from agent_runtime.knowledge_api import (
             ModelBudgetExceededError,
             ModelContextTooLargeError,
@@ -144,7 +152,15 @@ class RetrievalService(SourceReader):
         if self.gateway is None or not self.url:
             raise KnowledgeError("backend_unavailable", 503)
         scope = QueryModelScope(
-            actor.tenant_id, actor.workspace_id, actor.user_id, base, pins[0].model, check
+            actor.tenant_id,
+            actor.workspace_id,
+            actor.user_id,
+            base,
+            pins[0].model,
+            check,
+            query_id,
+            run_identity[0] if run_identity else None,
+            run_identity[1] if run_identity else None,
         )
         try:
             async with self.repo.repository.factory() as session:

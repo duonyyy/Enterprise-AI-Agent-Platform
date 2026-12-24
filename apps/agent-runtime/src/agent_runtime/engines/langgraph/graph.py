@@ -36,13 +36,15 @@ class GenerationNode(Protocol):
     async def __call__(self, state: AgentRunState) -> dict[str, Any]: ...
 
 
-async def prepare_context_node(state: AgentRunState) -> dict[str, Any]:
+async def prepare_context_node(
+    state: AgentRunState, *, knowledge_enabled: bool = False
+) -> dict[str, Any]:
     """Node 1: Validate input, verify fixed_plan spec, and compose prompts (DEC-07 D7-01)."""
     spec = state.get("spec", {})
     inputs = state.get("inputs", {})
 
     try:
-        validate_fixed_plan_spec(spec)
+        validate_fixed_plan_spec(spec, knowledge_enabled=knowledge_enabled)
         validate_inputs(inputs)
         system_prompt, user_message = compose_prompts(spec, inputs)
     except ExecutionCapabilityError as exc:
@@ -95,6 +97,8 @@ def create_generate_answer_node(
                 "error_code": "context_budget_exceeded",
                 "error_message": "Mandatory context exceeds the verified run or model token budget",
             }
+        except ExecutionCapabilityError as exc:
+            return {"status": "failed", "error_code": exc.error_code, "error_message": exc.message}
         except Exception:  # noqa: BLE001 - do not serialize provider errors into state
             logger.warning("Model generation failed during node execution")
             return {
@@ -176,14 +180,16 @@ async def finalize_result_node(
 
 
 def build_execution_graph(
-    model_caller: ModelCaller | None = None, result_stager: ResultStager | None = None
+    model_caller: ModelCaller | None = None,
+    result_stager: ResultStager | None = None,
+    context_preparer: ResultStager | None = None,
 ) -> StateGraph[AgentRunState, None, AgentRunState, AgentRunState]:
     """Build linear 3-node StateGraph topology for fixed_plan execution."""
     builder: StateGraph[AgentRunState, None, AgentRunState, AgentRunState] = StateGraph(
         AgentRunState
     )
 
-    builder.add_node("prepare_context", prepare_context_node)
+    builder.add_node("prepare_context", context_preparer or prepare_context_node)
     builder.add_node("generate_answer", create_generate_answer_node(model_caller))
 
     async def finalize(state: AgentRunState) -> dict[str, Any]:
@@ -203,7 +209,8 @@ def compile_execution_graph(
     checkpointer: BaseCheckpointSaver[Any],
     model_caller: ModelCaller | None = None,
     result_stager: ResultStager | None = None,
+    context_preparer: ResultStager | None = None,
 ) -> CompiledStateGraph[AgentRunState, None, AgentRunState, AgentRunState]:
     """Compile execution graph with durability=sync and attached checkpointer."""
-    builder = build_execution_graph(model_caller, result_stager)
+    builder = build_execution_graph(model_caller, result_stager, context_preparer)
     return builder.compile(checkpointer=checkpointer)

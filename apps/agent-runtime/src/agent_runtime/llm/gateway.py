@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -19,9 +19,11 @@ from agent_contracts.model_contracts import (
     ModelEmbeddingResponse,
     ModelGenerationRequest,
     ModelGenerationResponse,
+    ModelMessage,
     ModelPricing,
     ModelStreamingDelta,
     ModelUsage,
+    TokenMeasurement,
 )
 from platform_common.execution import LeaseIdentity
 from platform_common.rls import set_rls_context
@@ -30,6 +32,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agent_runtime.auth import RuntimePrincipal
+from agent_runtime.llm.adapters.gemini_tokens import GeminiTokenCounter
 from agent_runtime.llm.authority import (
     IngestModelScope,
     ModelAuthority,
@@ -78,6 +81,62 @@ class _Call:
 
 
 class ModelGateway:
+    async def measure_evidence_tokens(
+        self,
+        model_config_id: UUID,
+        content: str,
+        *,
+        principal: RuntimePrincipal,
+        run_id: UUID,
+        job_id: UUID,
+    ) -> int:
+        """Measure evidence with the same token policy used by full model admission."""
+        profile = self._authority.profile_for_measurement(model_config_id)
+        if profile.provider == "gemini":
+            if self._session_factory is None:
+                raise ModelUnavailableError("Scoped counting session unavailable")
+            async with self._session_factory() as session:
+                binding, secret_ref, _ = await self._authority.authorize(
+                    session,
+                    principal=principal,
+                    tenant_id=UUID(principal.tenant_id),
+                    workspace_id=UUID(principal.workspace_id),
+                    caller_id=UUID(principal.user_id),
+                    model_config_id=model_config_id,
+                    run_id=run_id,
+                    job_id=job_id,
+                )
+                await session.commit()
+            measurement = await self._count_gemini(
+                binding, secret_ref, principal, [ModelMessage(role="user", content=content)]
+            )
+        else:
+            measurement = self._profiler.measure(profile, content)
+        if measurement.basis == "unknown" and not (
+            profile.provider == "gemini" and self._gemini_local_estimates_allowed
+        ):
+            raise ModelContextTooLargeError("Verified evidence token profile required")
+        return measurement.input_tokens
+
+    async def _count_gemini(
+        self,
+        binding: ModelBinding,
+        secret_ref: str | None,
+        principal: RuntimePrincipal,
+        messages: list[ModelMessage],
+    ) -> TokenMeasurement:
+        if self._gemini_counter is None or not secret_ref or not binding.endpoint_url:
+            raise ModelUnavailableError("Scoped Gemini token counter unavailable")
+        secret = self._secrets.resolve(
+            "model-gateway", UUID(principal.tenant_id), UUID(principal.workspace_id), secret_ref
+        )
+        return await self._gemini_counter.count(
+            messages,
+            model=binding.profile.model_id,
+            endpoint=binding.endpoint_url,
+            auth_header="Bearer " + secret.expose_secret(),
+        )
+
     async def embed_query(
         self, session: AsyncSession, query: str, scope: QueryModelScope
     ) -> list[float]:
@@ -131,6 +190,8 @@ class ModelGateway:
         ready_capabilities: frozenset[str] = frozenset(),
         response_store: ResponseReceiptPort | None = None,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
+        gemini_counter: GeminiTokenCounter | None = None,
+        gemini_local_estimates_allowed: bool = False,
     ) -> None:
         if not 0 < timeout_seconds <= 300:
             raise ValueError("Model timeout must be in (0, 300]")
@@ -145,6 +206,8 @@ class ModelGateway:
         self._ready_capabilities = ready_capabilities
         self._response_store = response_store
         self._session_factory = session_factory
+        self._gemini_counter = gemini_counter
+        self._gemini_local_estimates_allowed = gemini_local_estimates_allowed
 
     @property
     def ready_capabilities(self) -> frozenset[str]:
@@ -678,7 +741,9 @@ class ModelGateway:
         total_token_limit: int | None = None,
         lease: LeaseIdentity | None = None,
     ) -> tuple[ModelGenerationRequest, ModelBinding, AdmissionEnvelope]:
-        binding, _, settings = await self._authorize(session, request, principal, run_id, job_id)
+        binding, secret_ref, settings = await self._authorize(
+            session, request, principal, run_id, job_id
+        )
         if lease is not None:
             pinned_deadline = await self._check_worker_fence(
                 session, lease, request, run_id, job_id
@@ -713,17 +778,25 @@ class ModelGateway:
         if stream and (not profile.capabilities.supports_stream or self._streaming is None):
             raise ModelPolicyDeniedError("Streaming is unavailable")
         # Include roles, names, tool IDs and schema, not just message content.
-        measurement = self._profiler.measure(
-            profile,
-            canonicalize_json(
-                {
-                    "messages": [m.model_dump(mode="json") for m in request.messages],
-                    "response_format": fmt,
-                }
-            ).decode(),
-            tools=[t.model_dump() for t in request.tools] if request.tools else None,
-        )
-        if measurement.basis == "unknown":
+        if profile.provider == "gemini":
+            if request.tools or fmt or stream:
+                raise ModelPolicyDeniedError("Gemini route supports single-turn plain text only")
+            await session.commit()
+            measurement = await self._count_gemini(binding, secret_ref, principal, request.messages)
+        else:
+            measurement = self._profiler.measure(
+                profile,
+                canonicalize_json(
+                    {
+                        "messages": [m.model_dump(mode="json") for m in request.messages],
+                        "response_format": fmt,
+                    }
+                ).decode(),
+                tools=[t.model_dump() for t in request.tools] if request.tools else None,
+            )
+        if measurement.basis == "unknown" and not (
+            profile.provider == "gemini" and self._gemini_local_estimates_allowed
+        ):
             raise ModelPolicyDeniedError("Verified counting profile is required")
         requested_output = settings.get("max_output_tokens")
         if total_token_limit is not None:
@@ -758,11 +831,16 @@ class ModelGateway:
         job_id: UUID | None = None,
         total_token_limit: int | None = None,
         lease: LeaseIdentity | None = None,
+        context_check: Callable[[], Awaitable[None]] | None = None,
     ) -> ModelGenerationResponse:
         if lease is not None and self._response_store is None:
             raise ModelUnavailableError("Worker receipt storage is unavailable")
         try:
             async with asyncio.timeout(self._duration(request)) as deadline_guard:
+                # Remote token counting releases the same document text as
+                # generation, so it needs the source recheck before _prepare too.
+                if request.requested_provider == "gemini" and context_check is not None:
+                    await context_check()
                 request, binding, envelope = await self._prepare(
                     session,
                     request,
@@ -786,6 +864,8 @@ class ModelGateway:
                 async with self._attempt(
                     session, request, binding, envelope, principal, run_id, job_id, lease
                 ) as call:
+                    if context_check is not None:
+                        await context_check()
                     if call.recovered_response is not None:
                         return call.recovered_response
                     response = await self._generation.generate(
@@ -849,6 +929,8 @@ class ModelGateway:
                     if lease is not None:
                         await self._check_worker_fence(session, lease, request, run_id, job_id)
                     await session.commit()
+                    if context_check is not None:
+                        await context_check()
                     return response
         except TimeoutError:
             raise ModelTimeoutError() from None

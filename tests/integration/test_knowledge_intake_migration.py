@@ -87,6 +87,7 @@ def test_upgrade_preserves_legacy_provenance_and_blocks_ambiguous_jobs(
             "0021",
             "0022",
             "0023",
+            "0024",
         ]
         with psycopg.connect(url) as c:
             rows = c.execute(

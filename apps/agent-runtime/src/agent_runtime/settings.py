@@ -26,6 +26,7 @@ class RuntimeSettings(BaseSettings):
     model_gateway_config_path: str = ""
     model_gateway_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
     model_gateway_allow_local_endpoints: bool = False
+    model_gateway_gemini_local_enabled: bool = False
     e5_model_snapshot: str = ""
     qdrant_health_url: str = ""
     dependency_timeout_seconds: float = 1.0
@@ -59,6 +60,9 @@ class RuntimeSettings(BaseSettings):
     run_execution_key: str = ""
     run_execution_key_id: str = "key-exec-v1"
     run_worker_execution_enabled: bool = False
+    run_knowledge_enabled: bool = False
+    knowledge_qdrant_url: str = ""
+    knowledge_qdrant_api_key: str = ""
     run_execution_max_wall_time_seconds: int = Field(default=180, ge=1, le=900)
     run_lease_duration_seconds: int = Field(default=30, ge=30, le=120)
     run_heartbeat_interval_seconds: int = Field(default=5, ge=1, le=10)

@@ -61,6 +61,29 @@ Reviewed forward migrations require an explicit update to the static migration
 inventory and relevant tests; do not edit applied migrations or refresh a
 fingerprint merely to suppress a failure.
 
+## Gemini local đã provision
+
+Với workspace Gemini local đã được tạo trên máy này, bật Docker Desktop rồi chạy:
+
+```powershell
+.\scripts\local-gemini.ps1
+# Xem trạng thái hoặc tắt riêng stack này:
+.\scripts\local-gemini.ps1 status
+.\scripts\local-gemini.ps1 stop
+```
+
+Mở URL script in ra bằng `127.0.0.1`; đăng nhập `local-owner`, mật khẩu trong
+`artifacts/local-gemini/LOGIN.txt`. API key Gemini ở `.env` (`MODEL_LIVE_API_KEY`),
+chỉ được chuyển cho worker qua secret scope phía server. Không gửi key lên UI.
+Stack này dùng volume riêng; không tiếp nhận hoặc xóa database local cũ.
+Khởi động lại giữ nguyên dữ liệu và số tiền đã dùng, không gọi thử model.
+
+Đợt local đã duyệt tổng ngân sách ứng dụng 0,10 USD, tối đa 2.048 token đầu ra
+mỗi câu hỏi, không tự retry generation. Đây là giới hạn theo token/biểu giá,
+không phải khóa hóa đơn Google chính xác. `MODEL_GATEWAY_GEMINI_LOCAL_ENABLED`
+chỉ có hiệu lực trong `development`; production vẫn bị từ chối. Agent Gemini
+local hiện trả lời một lượt, chưa gắn Knowledge. Không commit thư mục `artifacts`.
+
 ## CI cho PR và nghiệm thu đầy đủ
 
 Không chạy toàn bộ bộ nghiệm thu sau mỗi lần push. Hai workflow có mục đích riêng:
@@ -258,6 +281,73 @@ or a timeout returns 503. Retry after checking dependency and capacity
 errors. Integrity errors return 409 and require operator investigation.
 An empty authorized published set returns 200 with an empty hits array.
 No calibrated relevance threshold is applied to dense results.
+
+## Studio single-turn document questions (09-A)
+
+Studio sends questions through the existing durable Runtime run API. It exchanges
+the current session for a workspace token, keeps that token in request memory,
+and sends it only through `/runtime-api/v1/runs` on the same origin. Configure
+`RUNTIME_API_URL` on the Studio server; never let a browser request choose the
+upstream host. Control session and Origin protections remain unchanged.
+
+Run DTOs are projected from canonical OpenAPI with
+`python scripts/generate_runtime_client.py`; use `--check` to detect drift.
+Recovery storage contains only actor/workspace/version/environment/operation
+identity. Questions, answers and bearer tokens are not persisted there.
+
+Knowledge execution is off by default. Apply forward migration
+`0024_run_knowledge_query.sql` through the normal reviewed migration process.
+It changes two checks without adding tables or grants. On a provisioned host,
+install `agent-runtime` with the `knowledge` extra for protected result reads;
+the worker uses `jobs-worker[rag]` and the pinned offline E5 snapshot, Qdrant and
+existing model/S3/session configuration. Set `RUN_KNOWLEDGE_ENABLED=true` only
+on the intended Runtime API/worker processes. Keep the existing execution-grant
+and worker flags, provisioned generation route and budget requirements. Image
+build arguments are `INSTALL_KNOWLEDGE=1` for Runtime and `RUN_KNOWLEDGE=true`
+for jobs-worker; image builds do not enable serving or provision models.
+
+Document questions carry `{question, environment}` inside the existing `inputs`
+object. The server checks the sealed Agent binding, current publication and
+the creator's current read access. At most five bound bases/five complete chunks
+are used, within 64 KiB and 4096 verified evidence tokens plus the full model/run
+budget. An empty authorized published set returns the durable
+`knowledge_evidence_unavailable` notice before generation; outage remains an
+error. Ranking scores are not calibrated relevance or answer-quality proof.
+
+Results with sources use immutable `run-result.v2`; older text-only v1 results
+stay readable. Every v2 read rechecks exact source identities and current ACLs;
+if a source is unavailable, the derived answer is withheld. Source links use
+the existing protected endpoint. Disabling the read capability also withholds
+v2 content; never roll back to a reader that skips this check. Drain claims and
+preserve receipts, checkpoints, source identities and ledger history when
+rolling back. Do not down-migrate or rewrite existing results.
+
+## Optional Gemini 09-A acceptance
+
+The text-only Gemini route uses the existing `openai-chat` adapter with provider
+`gemini` and Google's `/v1beta/openai/` endpoint. It counts the native text
+envelope through an explicitly allowlisted `countTokens` endpoint before
+admission, with a conservative framing reserve; it does not assert an unknown
+vendor tokenizer has a verified UTF-8 bound. Counting sends text externally and
+requires the same current scope/source checks and scoped credential. Streaming,
+tools and structured output are not qualified for this route. Settlement uses
+`total_tokens - prompt_tokens` for all generated tokens, including thinking.
+This profile is enabled only for synthetic acceptance with `ENVIRONMENT=test`.
+Arbitrary-input serving requires separate counting/billing qualification;
+provider limits and a local reservation are not an invoice-level hard cap.
+
+For explicitly authorized synthetic acceptance, put `MODEL_LIVE_PROVIDER=gemini`,
+`MODEL_LIVE_MODEL=gemini-3.5-flash-lite`, `MODEL_LIVE_BASE_URL` set to Google's
+endpoint, and `MODEL_LIVE_API_KEY` in the ignored root `.env`. Set
+`MODEL_LIVE_MAX_CALLS=1` and an approved positive `MODEL_LIVE_MAX_USD<=0.10`.
+`python scripts/run_step09a_live.py` performs a local check only. After explicit
+spending/data authority, `--execute` starts owned fixtures and maps the key only
+into the new worker's scoped secret. It never uses the application database or
+changes serving flags. The relay permits counting separately, forwards at most
+one generation, and records an exclusive durable permission marker before
+outbound generation. A consumed/unknown permission requires investigation and
+new explicit authority; do not delete the marker to retry. Ledger costs are
+calculated from provider token usage and pinned tariffs, not a verified invoice.
 
 ## Rules
 

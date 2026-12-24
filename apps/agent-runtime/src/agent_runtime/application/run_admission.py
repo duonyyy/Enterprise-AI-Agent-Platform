@@ -24,6 +24,7 @@ ADMISSION_EVENT_SCHEMA_VERSION = "1.1"
 OUTBOX_RUN_EVENTS_TOPIC = "runtime.run.events"
 RUN_EXECUTION_ERROR_CODES = frozenset(
     {
+        "knowledge_evidence_unavailable",
         "execution_capability_unsupported",
         "invalid_execution_input",
         "execution_authority_denied",

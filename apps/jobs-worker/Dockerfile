@@ -11,7 +11,12 @@ RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuse
 
 COPY . /app
 ARG KNOWLEDGE_PROCESSING=false
-RUN if [ "$KNOWLEDGE_PROCESSING" = "true" ]; then \
+ARG RUN_KNOWLEDGE=false
+RUN if [ "$RUN_KNOWLEDGE" = "true" ] && [ "$KNOWLEDGE_PROCESSING" = "true" ]; then \
+      uv sync --frozen --no-dev --package jobs-worker --extra rag --extra text-processing --extra indexing; \
+    elif [ "$RUN_KNOWLEDGE" = "true" ]; then \
+      uv sync --frozen --no-dev --package jobs-worker --extra rag; \
+    elif [ "$KNOWLEDGE_PROCESSING" = "true" ]; then \
       uv sync --frozen --no-dev --package jobs-worker --extra text-processing --extra indexing; \
     else \
       uv sync --frozen --no-dev --package jobs-worker; \

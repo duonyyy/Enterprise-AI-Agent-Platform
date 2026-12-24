@@ -72,14 +72,17 @@ export function KnowledgeSearch({ workspaceId, baseId, signal }: {
   );
 }
 
-function SourceDialog({ workspaceId, descriptor, signal, onClose, onDenied }: {
+export function SourceDialog({ workspaceId, descriptor, signal, onClose, onDenied, onUnavailable }: {
   workspaceId: string; descriptor: KnowledgeSource; signal: AbortSignal;
   onClose: () => void; onDenied: () => void;
+  onUnavailable?: () => void;
 }) {
   const [result, setResult] = useState<KnowledgeSourceResult | null>(null);
   const [error, setError] = useState("");
   const denied = useRef(onDenied);
   denied.current = onDenied;
+  const unavailable = useRef(onUnavailable);
+  unavailable.current = onUnavailable;
   const opener = useRef<HTMLElement | null>(null);
   const { start, cancel } = useKnowledgeRequest(signal);
 
@@ -94,7 +97,9 @@ function SourceDialog({ workspaceId, descriptor, signal, onClose, onDenied }: {
         if (request.aborted) return;
         const source = response.source;
         if (source.base_id !== descriptor.base_id || source.document_id !== descriptor.document_id
-          || source.document_version_id !== descriptor.document_version_id || source.chunk_id !== descriptor.chunk_id) {
+          || source.document_version_id !== descriptor.document_version_id || source.chunk_id !== descriptor.chunk_id
+          || source.content_sha256 !== descriptor.content_sha256 || source.normalized_sha256 !== descriptor.normalized_sha256
+          || source.normalized_text_sha256 !== descriptor.normalized_text_sha256) {
           throw new Error("Source identity mismatch");
         }
         setError("");
@@ -103,6 +108,7 @@ function SourceDialog({ workspaceId, descriptor, signal, onClose, onDenied }: {
       } catch (failure) {
         if (request.aborted) return;
         setResult(null);
+        unavailable.current?.();
         if (isDenied(failure)) denied.current();
         setError(knowledgeError(failure, "Nguồn này không còn khả dụng hoặc quyền truy cập đã thay đổi."));
       }
@@ -124,7 +130,7 @@ function SourceDialog({ workspaceId, descriptor, signal, onClose, onDenied }: {
         <Dialog.Content className={styles.dialog}
           onCloseAutoFocus={(event) => { event.preventDefault(); opener.current?.focus(); }}>
           <Dialog.Title>Mở nguồn</Dialog.Title>
-          <Dialog.Description>Nội dung của đoạn đã chọn trong kết quả tìm kiếm.</Dialog.Description>
+          <Dialog.Description>Nội dung của đoạn nguồn đã chọn.</Dialog.Description>
           {error ? <p role="alert">{error}</p> : result ? (
             <>
               <pre className={styles.text}>{result.text}</pre>

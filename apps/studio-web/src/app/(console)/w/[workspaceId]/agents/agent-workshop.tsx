@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useLayoutEffect, useMemo, useRef, useCallback } from "react";
+import Link from "next/link";
 import { Modal, Button } from "@enterprise/ui";
 import {
   AgentDraft,
@@ -1586,6 +1587,9 @@ export function AgentWorkshop({
                         ) : pub ? (
                           <>
                             <div className="env-version">v{pub.version}</div>
+                            <Link href={`/w/${encodeURIComponent(workspaceId)}/runs?agent=${encodeURIComponent(pub.agent_id)}&environment=${pub.environment}`}>
+                              Đặt câu hỏi với bản phát hành này
+                            </Link>
                             <div className="env-revision">Con trỏ sửa đổi: rev #{pub.revision}</div>
                             <div className="env-sha" title={pub.bundle_sha256}>
                               SHA: {pub.bundle_sha256.substring(0, 12)}...

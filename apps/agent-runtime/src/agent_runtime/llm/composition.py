@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agent_runtime.knowledge.embeddings import EMBEDDING_MODEL, E5EmbeddingModel
 from agent_runtime.llm.adapters.egress import PinnedEgressTransport
+from agent_runtime.llm.adapters.gemini_tokens import GeminiTokenCounter, count_tokens_url
 from agent_runtime.llm.adapters.http_provider import HttpModelAdapter
 from agent_runtime.llm.authority import (
     ModelAuthority,
@@ -66,6 +67,10 @@ async def model_gateway_resources(
     if allow_local and settings.environment not in {"development", "test"}:
         raise ValueError("Local model endpoints require development/test environment")
     endpoints: list[str] = []
+    count_endpoints: list[str] = []
+    gemini_local = (
+        settings.environment == "development" and settings.model_gateway_gemini_local_enabled
+    )
     for route in config.routes:
         if route.adapter == "openai-chat":
             if route.endpoint_url is None:
@@ -73,6 +78,27 @@ async def model_gateway_resources(
             if route.profile.capabilities.supports_embeddings:
                 raise ValueError("HTTP embedding adapter is not configured")
             endpoints.append(route.endpoint_url)
+            if route.profile.provider == "gemini":
+                # Local development explicitly accepts measured estimates.
+                # This is never a production or vendor-wide hard billing bound.
+                if settings.environment != "test" and not gemini_local:
+                    raise ValueError("Gemini counting is qualified only for synthetic acceptance")
+                if gemini_local and (
+                    route.profile.model_id != "gemini-3.5-flash-lite"
+                    or route.profile.context_limits.max_output_tokens > 2048
+                    or route.profile.context_limits.context_window > 16384
+                    or route.profile.capabilities.supports_tools
+                    or route.profile.capabilities.supports_json_schema
+                ):
+                    raise ValueError(
+                        "Gemini local requires the approved bounded plain-text profile"
+                    )
+                url = httpx.URL(route.endpoint_url)
+                if url.host != "generativelanguage.googleapis.com" and not allow_local:
+                    raise ValueError("Gemini requires its approved Google endpoint")
+                if route.profile.capabilities.supports_stream:
+                    raise ValueError("Gemini streaming has not been qualified")
+                count_endpoints.append(count_tokens_url(route.endpoint_url, route.profile.model_id))
         elif (
             route.endpoint_url is not None
             or route.profile.model_id != EMBEDDING_MODEL
@@ -80,7 +106,9 @@ async def model_gateway_resources(
         ):
             raise ValueError("E5 route must use the pinned local model")
     client = httpx.AsyncClient(
-        transport=PinnedEgressTransport(endpoints, allow_local=allow_local),
+        transport=PinnedEgressTransport(
+            endpoints, allow_local=allow_local, exact_endpoints=count_endpoints
+        ),
         follow_redirects=False,
         trust_env=False,
         timeout=httpx.Timeout(settings.model_gateway_timeout_seconds, connect=10),
@@ -99,7 +127,9 @@ async def model_gateway_resources(
             pricing = route.profile.pricing
             if pricing is None:
                 continue
-            if route.adapter == "openai-chat" and route.utf8_bound_verified:
+            if route.adapter == "openai-chat" and (
+                route.utf8_bound_verified or route.profile.provider == "gemini"
+            ):
                 ready.add("generation")
                 if route.profile.capabilities.supports_stream:
                     ready.add("streaming")
@@ -132,6 +162,12 @@ async def model_gateway_resources(
             ready_capabilities=frozenset(ready),
             response_store=response_store,
             session_factory=session_factory,
+            gemini_counter=GeminiTokenCounter(
+                client, synthetic_qualification=settings.environment == "test"
+            )
+            if count_endpoints
+            else None,
+            gemini_local_estimates_allowed=gemini_local,
         )
     finally:
         try:

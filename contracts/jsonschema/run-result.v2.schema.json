@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/run-result.v2.schema.json",
+  "title": "RunResultManifest",
+  "type": "object",
+  "required": [
+    "tenantId",
+    "workspaceId",
+    "runId",
+    "initiatedBy",
+    "schemaVersion",
+    "kind",
+    "attempt",
+    "outcome",
+    "output",
+    "provenance",
+    "contentType"
+  ],
+  "properties": {
+    "tenantId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspaceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "runId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "initiatedBy": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "kind": {
+      "const": "run_result"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "outcome": {
+      "enum": [
+        "answer",
+        "refusal"
+      ]
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "text",
+        "sources"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "$ref": "knowledge-retrieval.v1.schema.json#/$defs/Source"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "agent_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "environment": {
+          "enum": [
+            "development",
+            "staging",
+            "production"
+          ]
+        },
+        "graph_revision": {
+          "const": "document_qa_v1"
+        },
+        "context_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "agent_version_id",
+        "environment",
+        "graph_revision",
+        "context_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "contentType": {
+      "const": "application/json; charset=utf-8"
+    }
+  },
+  "additionalProperties": false
+}

@@ -35,6 +35,8 @@ class AgentRunState(TypedDict, total=False):
     run_id: str
     job_id: str
     agent_version_id: str
+    graph_revision: str
+    knowledge_context: dict[str, object]
     step_key: str
 
     # Spec & Inputs

@@ -76,6 +76,7 @@ MANUAL_TESTS = frozenset(
         "test_e5_real_adapter.py",
         "test_invitation_acceptance_browser_e2e.py",
         "test_workspace_rbac_browser_e2e.py",
+        "test_studio_run_browser_e2e.py",
         "test_model_gateway_crash_recovery.py",
         "test_model_gateway_database_outage.py",
         "test_model_gateway_live_provider.py",
