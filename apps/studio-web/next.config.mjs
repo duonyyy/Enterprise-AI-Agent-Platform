@@ -9,6 +9,10 @@ const nextConfig = {
       "http://127.0.0.1:8000";
     return [
       {
+        source: "/runtime-api/v1/runs/:path*",
+        destination: `${process.env.RUNTIME_API_URL || "http://127.0.0.1:8001"}/v1/runs/:path*`,
+      },
+      {
         source: "/v1/:path*",
         destination: `${controlApiInternalUrl}/v1/:path*`,
       },

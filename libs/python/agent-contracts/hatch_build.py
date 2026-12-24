@@ -30,3 +30,15 @@ class CanonicalSchemaBuildHook(BuildHookInterface):
                 raise FileNotFoundError("A required canonical schema is missing: " + name)
             destination = Path("src") / relative if self.target_name == "sdist" else relative
             includes[str(source)] = destination.as_posix()
+        for filename in (
+            "execution-state.v2.schema.json",
+            "run-result.v2.schema.json",
+            "document-qa.v1.schema.json",
+        ):
+            relative = Path("agent_contracts/schemas") / filename
+            canonical = (project / "../../../contracts/jsonschema" / filename).resolve()
+            source = canonical if canonical.is_file() else project / "src" / relative
+            if not source.is_file():
+                raise FileNotFoundError("Required document QA contract unavailable")
+            destination = Path("src") / relative if self.target_name == "sdist" else relative
+            includes[str(source)] = destination.as_posix()

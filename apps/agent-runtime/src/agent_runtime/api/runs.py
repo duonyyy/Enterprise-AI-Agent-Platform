@@ -174,6 +174,7 @@ def get_run_result_service(request: Request) -> RunResultService:
     store = getattr(request.app.state, "object_store", None)
     return RunResultService(
         session_factory=scoped_session,
+        unscoped_sessions=get_session_factory(),
         object_store=store if store is not None else create_object_store(settings),
         bucket=settings.s3_bucket,
         settings=settings,
@@ -183,7 +184,11 @@ def get_run_result_service(request: Request) -> RunResultService:
 RunResultServiceDep = Annotated[RunResultService, Depends(get_run_result_service)]
 
 
-@router.get("/v1/runs/{run_id}/result", response_model=RunResultResponseDTO)
+@router.get(
+    "/v1/runs/{run_id}/result",
+    response_model=RunResultResponseDTO,
+    response_model_exclude_none=True,
+)
 async def get_run_result(
     run_id: str,
     principal: CurrentRuntimePrincipal,

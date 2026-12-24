@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from agent_contracts.document_qa import KnowledgeSourceDTO
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -12,12 +13,16 @@ class ResultOutputDTO(BaseModel):
     text: str = Field(min_length=1, max_length=4194304)
 
 
+class EvidenceResultOutputDTO(ResultOutputDTO):
+    sources: list[KnowledgeSourceDTO] = Field(min_length=1, max_length=5)
+
+
 class RunResultResponseDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_id: str
     status: Literal["succeeded"] = "succeeded"
     outcome: Literal["answer", "refusal"]
-    output: ResultOutputDTO
+    output: ResultOutputDTO | EvidenceResultOutputDTO
     finished_at: datetime
 
 

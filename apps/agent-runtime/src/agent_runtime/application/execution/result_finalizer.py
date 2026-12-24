@@ -2,9 +2,11 @@
 
 from uuid import UUID
 
+from agent_contracts.document_qa import KnowledgeContext
 from platform_common.execution import ExecutionCommand, ExecutionDisposition
 from sqlalchemy import text
 
+from agent_runtime.application.execution.knowledge import evidence_provenance
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
 from agent_runtime.application.run_result import ResultPointer, VerifiedFinalization
 from agent_runtime.application.run_result_service import RunResultService
@@ -66,6 +68,8 @@ class ResultFinalizer:
             or values.get("__next__")
             or values.get("finalization_intent") != state.get("finalization_intent")
             or values.get("generation_output") != state.get("generation_output")
+            or values.get("knowledge_context") != state.get("knowledge_context")
+            or values.get("graph_revision") != state.get("graph_revision")
             or head.pending_writes
         ):
             raise ValueError("Durable END intent mismatch")
@@ -128,6 +132,14 @@ class ResultFinalizer:
         )
         outcome = "refusal" if response.finish_reason == "refusal" else "answer"
         content = response.message.refusal if outcome == "refusal" else response.message.content
+        expected_output: dict[str, object] = {"text": content}
+        if state.get("spec", {}).get("knowledgeRefs"):
+            context = KnowledgeContext.model_validate(state.get("knowledge_context"))
+            expected_output["sources"] = [
+                item.source.model_dump(mode="json") for item in context.items
+            ]
+            if manifest["provenance"] != evidence_provenance(state, context):
+                raise ValueError("Result provenance differs from durable evidence")
         if (
             response.finish_reason not in {"stop", "refusal"}
             or response.message.tool_calls
@@ -138,7 +150,7 @@ class ResultFinalizer:
             or response.requested_model != state["requested_model"]
             or response.returned_model != state["requested_model"]
             or manifest["outcome"] != outcome
-            or manifest["output"] != {"text": content}
+            or manifest["output"] != expected_output
         ):
             raise ValueError("Result differs from settled generation")
         return await self.owner.finalize_result(

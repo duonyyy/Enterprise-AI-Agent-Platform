@@ -1,13 +1,16 @@
 """Creator-only reads of immutable results, outside database locks."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from uuid import UUID
 
 from agent_contracts.execution_validation import validate_execution_payload
+from platform_common.knowledge_read import KnowledgeReadError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_runtime.application.execution.knowledge import knowledge_resources
 from agent_runtime.application.execution.state_owner import SessionFactory
 from agent_runtime.application.run_data import (
     ObjectStorePort,
@@ -17,6 +20,7 @@ from agent_runtime.application.run_data import (
     parse_scoped_object_ref,
 )
 from agent_runtime.application.run_result import (
+    EvidenceResultOutputDTO,
     ResultOutputDTO,
     ResultPointer,
     RunResultError,
@@ -40,11 +44,13 @@ class RunResultService:
         object_store: ObjectStorePort,
         bucket: str,
         settings: RuntimeSettings,
+        unscoped_sessions: Callable[[], AsyncSession] | None = None,
     ) -> None:
         self.sessions = session_factory
         self.objects = object_store
         self.bucket = bucket
         self.settings = settings
+        self.unscoped_sessions = unscoped_sessions
 
     async def read_manifest(
         self,
@@ -168,6 +174,20 @@ class RunResultService:
                 run=run_id,
                 creator=principal.user_id,
             )
+            output = (
+                EvidenceResultOutputDTO if manifest["schemaVersion"] == "2.0" else ResultOutputDTO
+            ).model_validate(manifest["output"])
+            if isinstance(output, EvidenceResultOutputDTO):
+                if self.unscoped_sessions is None:
+                    raise RunResultError(503, "knowledge_backend_unavailable")
+                async with knowledge_resources(
+                    self.settings, self.unscoped_sessions, self.objects, None
+                ) as knowledge:
+                    if knowledge is None:
+                        raise RunResultError(503, "knowledge_backend_unavailable")
+                    await knowledge.recheck_sources(
+                        principal, output.sources, lambda: self._authorize(principal)
+                    )
             # A logout/revocation during object I/O cannot release protected text.
             await self._authorize(principal)
             async with self.sessions(
@@ -193,12 +213,17 @@ class RunResultService:
                     "run_id": run_id,
                     "status": "succeeded",
                     "outcome": manifest["outcome"],
-                    "output": ResultOutputDTO.model_validate(manifest["output"]),
+                    "output": output,
                     "finished_at": finished,
                 }
             )
         except RunResultError:
             raise
+        except KnowledgeReadError as exc:
+            raise RunResultError(
+                403 if exc.denied else 503,
+                "knowledge_access_denied" if exc.denied else "knowledge_backend_unavailable",
+            ) from None
         except (
             SQLAlchemyError,
             RuntimeDatabaseUnavailable,

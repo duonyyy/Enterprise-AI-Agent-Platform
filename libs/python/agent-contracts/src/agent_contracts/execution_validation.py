@@ -10,13 +10,16 @@ from pathlib import Path
 from typing import Literal
 
 from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Resource
+
+from agent_contracts.document_qa import canonical_schema, qa_registry
 
 ExecutionContract = Literal["execution-grant", "execution-state", "run-result"]
 
 
-@lru_cache(maxsize=3)
-def execution_validator(contract: ExecutionContract) -> Draft202012Validator:
-    filename = contract + ".v1.schema.json"
+@lru_cache(maxsize=6)
+def execution_validator(contract: ExecutionContract, version: int = 1) -> Draft202012Validator:
+    filename = contract + f".v{version}.schema.json"
     packaged = importlib.resources.files("agent_contracts").joinpath("schemas/" + filename)
     if packaged.is_file():
         schema = json.loads(packaged.read_text(encoding="utf-8"))
@@ -29,11 +32,28 @@ def execution_validator(contract: ExecutionContract) -> Draft202012Validator:
         else:
             raise FileNotFoundError("Required canonical execution contract is unavailable")
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema, format_checker=FormatChecker())
+    resource = Resource.from_contents(canonical_schema("document-qa.v1.schema.json"))
+    registry = qa_registry().with_resource("document-qa.v1.schema.json", resource)
+    registry = registry.with_resource(
+        "https://enterprise.vinai.vn/contracts/document-qa.v1.schema.json", resource
+    )
+    return Draft202012Validator(schema, format_checker=FormatChecker(), registry=registry)
 
 
 def validate_execution_payload(contract: ExecutionContract, payload: object) -> None:
-    if next(execution_validator(contract).iter_errors(payload), None) is not None:
+    version = (
+        2
+        if isinstance(payload, dict)
+        and (
+            (contract == "run-result" and payload.get("schemaVersion") == "2.0")
+            or (
+                contract == "execution-state"
+                and ("knowledge_context" in payload or "graph_revision" in payload)
+            )
+        )
+        else 1
+    )
+    if next(execution_validator(contract, version).iter_errors(payload), None) is not None:
         # Schema error objects contain the offending grant/content. Never expose them.
         raise ValueError("Execution payload violates canonical " + contract + " v1")
     if contract == "execution-grant" and isinstance(payload, dict):

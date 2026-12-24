@@ -12,6 +12,7 @@ import type {
 } from "./knowledge.ts";
 
 export * from "./knowledge.ts";
+export * from "./runtime.ts";
 
 export interface AgentDraftMetadata {
   agent_id: string;

@@ -7,6 +7,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any
 from uuid import UUID
 
+from agent_contracts.document_qa import KnowledgeContext
 from agent_contracts.execution_validation import validate_execution_payload
 from platform_common.execution import ExecutionCommand, LeaseIdentity
 from sqlalchemy import text
@@ -24,9 +25,16 @@ SessionFactory = Callable[[str, str, str | None], AbstractAsyncContextManager[As
 class ExecutionDataAdapter:
     """Resolve input and immutable pins using a verified principal and scoped sessions."""
 
-    def __init__(self, service: RunDataService, session_factory: SessionFactory) -> None:
+    def __init__(
+        self,
+        service: RunDataService,
+        session_factory: SessionFactory,
+        *,
+        knowledge_enabled: bool = False,
+    ) -> None:
         self._service = service
         self._session_factory = session_factory
+        self._knowledge_enabled = knowledge_enabled
 
     async def load(self, command: ExecutionCommand, principal: RuntimePrincipal) -> AgentRunState:
         lease = command.lease_identity
@@ -98,11 +106,11 @@ class ExecutionDataAdapter:
         ):
             raise RunDataValidationError("Input manifest does not match supported published run")
         inputs = manifest.get("inputs")
-        validate_fixed_plan_spec(spec)
+        validate_fixed_plan_spec(spec, knowledge_enabled=self._knowledge_enabled)
         if not isinstance(inputs, dict):
             raise RunDataValidationError("Input manifest must contain an inputs object")
         validate_inputs(inputs)
-        return {
+        result: AgentRunState = {
             "tenant_id": lease.tenant_id,
             "workspace_id": lease.workspace_id,
             "run_id": lease.run_id,
@@ -116,6 +124,9 @@ class ExecutionDataAdapter:
             "settings": settings,
             "status": "pending",
         }
+        if spec.get("knowledgeRefs"):
+            result["graph_revision"] = "document_qa_v1"
+        return result
 
     async def stage(
         self, state: AgentRunState, principal: RuntimePrincipal, lease: LeaseIdentity
@@ -139,6 +150,18 @@ class ExecutionDataAdapter:
         outcome = output.get("outcome")
         if outcome not in ("answer", "refusal"):
             raise RunDataValidationError("Result outcome is invalid")
+        result_output: dict[str, Any] = {"text": output["text"]}
+        provenance = None
+        if state.get("spec", {}).get("knowledgeRefs"):
+            from agent_runtime.application.execution.knowledge import evidence_provenance
+
+            context = KnowledgeContext.model_validate(state.get("knowledge_context"))
+            if state.get("graph_revision") != "document_qa_v1":
+                raise RunDataValidationError("Knowledge graph revision unavailable")
+            result_output["sources"] = [
+                item.source.model_dump(mode="json") for item in context.items
+            ]
+            provenance = evidence_provenance(state, context)
         staged = await self._service.stage_run_result(
             tenant_id=lease.tenant_id,
             workspace_id=lease.workspace_id,
@@ -146,7 +169,8 @@ class ExecutionDataAdapter:
             initiated_by=principal.user_id,
             attempt=lease.attempt,
             outcome=outcome,
-            output={"text": output["text"]},
+            output=result_output,
+            provenance=provenance,
         )
         return {
             "success": True,

@@ -228,7 +228,7 @@ def build_result_manifest(
     if not isinstance(output, dict):
         raise RunDataValidationError("Run output must be a JSON object")
     return {
-        "schemaVersion": "1.0",
+        "schemaVersion": "2.0" if "sources" in output else "1.0",
         "kind": "run_result",
         "tenantId": _canonical_uuid(tenant_id, "tenant_id"),
         "workspaceId": _canonical_uuid(workspace_id, "workspace_id"),
@@ -286,7 +286,10 @@ def deserialize_and_verify_manifest(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RunDataIntegrityError("Stored object is not valid UTF-8 JSON") from exc
 
-    if not isinstance(payload, dict) or payload.get("schemaVersion") != "1.0":
+    if not isinstance(payload, dict) or (
+        payload.get("schemaVersion") != "1.0"
+        and not (payload.get("schemaVersion") == "2.0" and payload.get("kind") == "run_result")
+    ):
         raise RunDataIntegrityError("Stored manifest has unsupported or missing schemaVersion")
 
     if (

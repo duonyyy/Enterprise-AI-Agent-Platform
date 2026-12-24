@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypedDict
 from uuid import UUID
 
 from agent_contracts.execution_validation import validate_execution_payload
@@ -16,11 +17,17 @@ from agent_runtime.engines.langgraph.state import AgentRunState
 from agent_runtime.llm.gateway import ModelGateway
 
 
+class _ContextOptions(TypedDict, total=False):
+    context_check: Callable[[], Awaitable[None]]
+
+
 def bind_model_gateway(
     gateway: ModelGateway,
     session_factory: async_sessionmaker[AsyncSession],
     principal: RuntimePrincipal,
     lease: LeaseIdentity,
+    *,
+    context_check: Callable[[AgentRunState], Awaitable[None]] | None = None,
 ) -> ModelCaller:
     """Use Gateway05 authority, token admission and accounting for one generation."""
 
@@ -55,6 +62,14 @@ def bind_model_gateway(
             ],
         )
         async with session_factory() as session:
+
+            async def check() -> None:
+                if context_check is not None:
+                    await context_check(state)
+
+            context_options: _ContextOptions = (
+                {"context_check": check} if context_check is not None else {}
+            )
             response = await gateway.generate(
                 session,
                 request,
@@ -63,6 +78,7 @@ def bind_model_gateway(
                 job_id=UUID(lease.job_id),
                 total_token_limit=total_token_limit,
                 lease=lease,
+                **context_options,
             )
         if response.request_id != request_id or response.returned_model != request.requested_model:
             raise ValueError("Model response identity mismatch")

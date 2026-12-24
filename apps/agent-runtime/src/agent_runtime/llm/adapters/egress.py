@@ -66,10 +66,14 @@ class PinnedEgressTransport(httpx.AsyncBaseTransport):
         endpoints: Sequence[str],
         *,
         allow_local: bool = False,
+        exact_endpoints: Sequence[str] = (),
         resolver: Resolver = resolve_addresses,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._endpoints = tuple(validate_endpoint(e, allow_local=allow_local) for e in endpoints)
+        self._exact_endpoints = tuple(
+            validate_endpoint(e, allow_local=allow_local) for e in exact_endpoints
+        )
         self._allow_local = allow_local
         self._resolver = resolver
         # Avoid reusing one IP's TLS connection for a different virtual host.
@@ -81,7 +85,7 @@ class PinnedEgressTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = validate_endpoint(str(request.url), allow_local=self._allow_local)
-        if not any(
+        if url not in self._exact_endpoints and not any(
             (url.scheme, url.host, url.port, url.path)
             == (
                 base.scheme,

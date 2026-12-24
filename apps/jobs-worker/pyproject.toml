@@ -12,6 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+rag = ["agent-runtime[knowledge,retrieval]"]
 kafka-pilot = ["confluent-kafka==2.15.0"]
 indexing = ["agent-runtime[retrieval]"]
 text-processing = [

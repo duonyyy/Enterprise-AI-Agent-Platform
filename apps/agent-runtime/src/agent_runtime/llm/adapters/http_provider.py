@@ -300,17 +300,30 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
         if raw_usage and isinstance(raw_usage, dict):
             input_tokens = raw_usage.get("prompt_tokens")
             output_tokens = raw_usage.get("completion_tokens")
+            if request.requested_provider == "gemini":
+                # Gemini total_tokens includes thinking even when completion_tokens
+                # only describes visible output. Never settle visible tokens alone.
+                total_tokens = raw_usage.get("total_tokens")
+                if (
+                    type(input_tokens) is not int
+                    or type(output_tokens) is not int
+                    or type(total_tokens) is not int
+                    or min(input_tokens, output_tokens) < 0
+                    or total_tokens < input_tokens + output_tokens
+                ):
+                    raise ModelInvalidResponseError("Incomplete Gemini billable token usage")
+                output_tokens = total_tokens - input_tokens
             usage = ModelUsage(
-                inputTokens=input_tokens
+                input_tokens=input_tokens
                 if type(input_tokens) is int and input_tokens >= 0
                 else None,
-                outputTokens=output_tokens
+                output_tokens=output_tokens
                 if type(output_tokens) is int and output_tokens >= 0
                 else None,
-                usageSource="provider",
+                usage_source="provider",
             )
         else:
-            usage = ModelUsage(inputTokens=None, outputTokens=None, usageSource="unknown")
+            usage = ModelUsage(input_tokens=None, output_tokens=None, usage_source="unknown")
 
         returned_model = data.get("model")
         provider_request_id = (
@@ -320,18 +333,18 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
         )
 
         return ModelGenerationResponse(
-            requestId=request.request_id,
-            requestedModel=request.requested_model,
-            returnedModel=str(returned_model) if returned_model else None,
-            finishReason=finish_reason,
+            request_id=request.request_id,
+            requested_model=request.requested_model,
+            returned_model=str(returned_model) if returned_model else None,
+            finish_reason=finish_reason,
             message=ModelResponseMessage(
                 role="assistant",
                 content=content,
-                toolCalls=tool_calls,
+                tool_calls=tool_calls,
                 refusal=refusal,
             ),
             usage=usage,
-            providerRequestId=str(provider_request_id) if provider_request_id else None,
+            provider_request_id=str(provider_request_id) if provider_request_id else None,
         )
 
     async def stream(
@@ -462,11 +475,11 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
                             raw_usage = chunk.get("usage")
                             if raw_usage and isinstance(raw_usage, dict):
                                 pending_usage = ModelUsage(
-                                    inputTokens=self._usage_count(raw_usage.get("prompt_tokens")),
-                                    outputTokens=self._usage_count(
+                                    input_tokens=self._usage_count(raw_usage.get("prompt_tokens")),
+                                    output_tokens=self._usage_count(
                                         raw_usage.get("completion_tokens")
                                     ),
-                                    usageSource="provider",
+                                    usage_source="provider",
                                 )
                             continue
 
@@ -482,9 +495,9 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
                         if content_piece:
                             collected_content.append(content_piece)
                             yield ModelStreamingDelta(
-                                requestId=request.request_id,
+                                request_id=request.request_id,
                                 sequence=sequence,
-                                deltaType="content",
+                                delta_type="content",
                                 content=content_piece,
                             )
                             sequence += 1
@@ -510,14 +523,14 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
                                 accumulated["function"]["name"] += func.get("name") or ""
                                 accumulated["function"]["arguments"] += func.get("arguments") or ""
                                 yield ModelStreamingDelta(
-                                    requestId=request.request_id,
+                                    request_id=request.request_id,
                                     sequence=sequence,
-                                    deltaType="tool_call",
-                                    toolCallDelta=ToolCallDelta(
+                                    delta_type="tool_call",
+                                    tool_call_delta=ToolCallDelta(
                                         index=int(tc.get("index", 0)),
                                         id=tc.get("id"),
                                         name=func.get("name"),
-                                        argumentsChunk=func.get("arguments"),
+                                        arguments_chunk=func.get("arguments"),
                                     ),
                                 )
                                 sequence += 1
@@ -529,11 +542,11 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
                             raw_usage = chunk.get("usage")
                             if raw_usage and isinstance(raw_usage, dict):
                                 pending_usage = ModelUsage(
-                                    inputTokens=self._usage_count(raw_usage.get("prompt_tokens")),
-                                    outputTokens=self._usage_count(
+                                    input_tokens=self._usage_count(raw_usage.get("prompt_tokens")),
+                                    output_tokens=self._usage_count(
                                         raw_usage.get("completion_tokens")
                                     ),
-                                    usageSource="provider",
+                                    usage_source="provider",
                                 )
                             if finish_reason_raw not in (
                                 "stop",
@@ -567,10 +580,10 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
                         },
                     )
                     yield ModelStreamingDelta(
-                        requestId=request.request_id,
+                        request_id=request.request_id,
                         sequence=sequence,
-                        deltaType="finish",
-                        finishReason=pending_finish,
+                        delta_type="finish",
+                        finish_reason=pending_finish,
                         usage=pending_usage,
                     )
                     final_emitted = True

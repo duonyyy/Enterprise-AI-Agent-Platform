@@ -34,6 +34,7 @@ from agent_runtime.application.execution.graph_executor import (
     ExecutionInputLoader,
     LangGraphRunExecutor,
 )
+from agent_runtime.application.execution.knowledge import RunKnowledge, knowledge_resources
 from agent_runtime.application.execution.result_finalizer import ResultFinalizer
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
 from agent_runtime.application.run_data_service import RunDataService
@@ -210,6 +211,7 @@ def create_langgraph_executor(
     model_gateway: ModelGateway | None = None,
     model_session_factory: async_sessionmaker[AsyncSession] | None = None,
     settings: RuntimeSettings | None = None,
+    knowledge: RunKnowledge | None = None,
 ) -> AsyncRunExecutor:
     """Factory creating the LangGraphRunExecutor for Step 07-B."""
     active_settings = settings or get_settings()
@@ -228,6 +230,7 @@ def create_langgraph_executor(
         model_gateway=model_gateway,
         model_session_factory=model_session_factory,
         settings=active_settings,
+        knowledge=knowledge,
     )
 
 
@@ -271,6 +274,9 @@ class ReceiptWorkerExecutor:
             async with model_gateway_resources(
                 settings, response_store=receipts, session_factory=get_session_factory()
             ) as gateway:
+                knowledge = await resources.enter_async_context(
+                    knowledge_resources(settings, get_session_factory(), objects, gateway)
+                )
                 owner = create_execution_state_owner(settings)
                 executor = create_langgraph_executor(
                     state_owner=owner,
@@ -280,15 +286,18 @@ class ReceiptWorkerExecutor:
                     ),
                     model_gateway=gateway,
                     model_session_factory=get_session_factory(),
+                    knowledge=knowledge,
                     data_adapter=ExecutionDataAdapter(
                         RunDataService(object_store=objects, bucket=settings.s3_bucket),
                         scoped_session,
+                        knowledge_enabled=knowledge is not None,
                     ),
                     result_finalizer=ResultFinalizer(
                         owner=owner,
                         receipts=receipts,
                         results=RunResultService(
                             session_factory=scoped_session,
+                            unscoped_sessions=get_session_factory(),
                             object_store=objects,
                             bucket=settings.s3_bucket,
                             settings=settings,

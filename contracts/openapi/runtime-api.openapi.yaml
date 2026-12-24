@@ -649,6 +649,7 @@ components:
           - execution_authority_denied
           - execution_backend_unavailable
           - execution_capability_unsupported
+          - knowledge_evidence_unavailable
           - execution_deadline_exceeded
           - invalid_execution_input
           - model_outcome_unknown
@@ -1051,6 +1052,15 @@ components:
               type: string
               minLength: 1
               maxLength: 4194304
+            sources:
+              type: array
+              minItems: 1
+              maxItems: 5
+              items:
+                $ref: '#/components/schemas/KnowledgeSource'
         finished_at:
           type: string
           format: date-time
+
+    KnowledgeSource:
+      $ref: ../jsonschema/knowledge-retrieval.v1.schema.json#/$defs/Source

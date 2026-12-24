@@ -1,0 +1,30 @@
+.page { @apply grid gap-6; }
+.columns { @apply grid items-start gap-6; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1100px) {
+  .columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+.panel {
+  @apply grid min-w-0 gap-4 border border-solid border-subtle bg-surface p-5;
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+.panel h2 { @apply m-0 text-lg font-semibold; }
+.panel p { @apply m-0; }
+.form { @apply grid gap-4; }
+.field { @apply grid gap-2; }
+.control {
+  @apply block w-full border border-solid p-3 text-sm;
+  border-color: var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+textarea.control { @apply resize-y; }
+.control:focus-visible { outline: 2px solid var(--color-copper); outline-offset: 2px; }
+.control:disabled { opacity: .65; }
+.muted { @apply text-sm text-muted; }
+.answer { @apply whitespace-pre-wrap leading-7; overflow-wrap: anywhere; }
+.identity { @apply break-all; }
+.actions { @apply flex flex-wrap items-center gap-3; }
+.link { @apply underline; }

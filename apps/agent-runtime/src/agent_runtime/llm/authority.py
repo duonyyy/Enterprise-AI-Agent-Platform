@@ -52,6 +52,9 @@ class QueryModelScope:
     base_id: UUID
     model_config_id: UUID
     revalidate: Callable[[], Awaitable[None]]
+    request_id: UUID | None = None
+    run_id: UUID | None = None
+    job_id: UUID | None = None
 
 
 async def check_runtime_principal(principal: RuntimePrincipal) -> RuntimePrincipal:
@@ -59,6 +62,13 @@ async def check_runtime_principal(principal: RuntimePrincipal) -> RuntimePrincip
 
 
 class ModelAuthority:
+    def profile_for_measurement(self, model_config_id: UUID) -> ModelProfile:
+        """Read a provisioned profile for context sizing; conveys no dispatch permission."""
+        binding = self._bindings.get(model_config_id)
+        if binding is None:
+            raise ModelUnavailableError("Model profile unavailable")
+        return binding.profile.model_copy(deep=True)
+
     def __init__(
         self,
         bindings: Mapping[UUID, ModelBinding],

@@ -1074,8 +1074,7 @@ class PostgresModelBudgetLedger:
             raise ValueError("request_hash must be a lowercase SHA-256 hex digest")
         if request.query_base_id is not None:
             if (
-                request.run_id is not None
-                or request.job_id is not None
+                ((request.run_id is None) != (request.job_id is None))
                 or request.caller_kind != "user"
                 or not request.operation_key.startswith("knowledge-query:")
             ):

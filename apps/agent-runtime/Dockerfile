@@ -9,12 +9,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH"
 
 ARG INSTALL_RETRIEVAL=1
+ARG INSTALL_KNOWLEDGE=0
 
 RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuser && \
     pip install --no-cache-dir "uv==0.11.26"
 
 COPY . /app
 RUN uv sync --frozen --no-dev --package agent-runtime && \
+    if [ "$INSTALL_KNOWLEDGE" = "1" ]; then \
+        uv sync --frozen --no-dev --package agent-runtime --extra knowledge; \
+    fi && \
     if [ "$INSTALL_RETRIEVAL" = "1" ]; then \
         uv pip install --python /app/.venv/bin/python --no-cache \
             --index-url https://download.pytorch.org/whl/cpu \

@@ -33,7 +33,7 @@ class ContextBudgetExceededError(ExecutionCapabilityError):
     """Raised when mandatory context exceeds model or run token budget."""
 
 
-def validate_fixed_plan_spec(spec: dict[str, Any]) -> None:
+def validate_fixed_plan_spec(spec: dict[str, Any], *, knowledge_enabled: bool = False) -> None:
     """Validate that agent specification conforms strictly to the fixed_plan slice (DEC-07 D7-01).
 
     Rejects tools, skills, knowledge, workflows, approvals, and attachments.
@@ -61,7 +61,7 @@ def validate_fixed_plan_spec(spec: dict[str, Any]) -> None:
             "execution_capability_unsupported",
             "Skill dependencies are not supported in execution slice 07",
         )
-    if spec.get("knowledgeRefs") or spec.get("knowledge_bases"):
+    if spec.get("knowledge_bases") or (spec.get("knowledgeRefs") and not knowledge_enabled):
         raise UnsupportedCapabilityError(
             "execution_capability_unsupported",
             "Knowledge retrieval dependencies are not supported in execution slice 07",

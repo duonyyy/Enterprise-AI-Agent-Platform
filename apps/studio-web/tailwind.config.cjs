@@ -1,5 +1,5 @@
 module.exports = {
-  content: ["./src/app/**/knowledge/**/*.{ts,tsx}"],
+  content: ["./src/app/**/knowledge/**/*.{ts,tsx}", "./src/app/**/runs/**/*.{ts,tsx}"],
   corePlugins: { preflight: false },
   theme: {
     extend: {

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .authority import ModelAuthority, QueryModelScope
 from .budget import AdmissionEnvelope
 from .budget_ledger import BudgetReservationRequest, PostgresModelBudgetLedger
-from .errors import ModelUnavailableError
+from .errors import ModelOutcomeUnknownError, ModelUnavailableError
 from .ports import EmbeddingPort
 
 
@@ -29,7 +29,7 @@ async def embed_query(
     if adapter is None:
         raise ModelUnavailableError("E5 unavailable")
     request = ModelEmbeddingRequest(
-        request_id=uuid4(),
+        request_id=scope.request_id or uuid4(),
         tenant_id=scope.tenant_id,
         workspace_id=scope.workspace_id,
         model_config_id=scope.model_config_id,
@@ -90,8 +90,29 @@ async def embed_query(
             digest,
             envelope,
             query_base_id=scope.base_id,
+            run_id=scope.run_id,
+            job_id=scope.job_id,
         ),
     )
+    if reserved.replayed:
+        await session.commit()
+        if reserved.status != "settled":
+            # An interrupted query is not permission to open another attempt.
+            raise ModelOutcomeUnknownError()
+        # E5 is pure, pinned, local and explicitly zero-priced. Recompute its
+        # vector after a pre-checkpoint crash without another ledger dispatch/usage.
+        result = await adapter.embed(request)
+        if (
+            result.request_id != request.request_id
+            or result.model_id != EMBEDDING_MODEL
+            or result.dimensions != EMBEDDING_DIMENSIONS
+            or len(result.embeddings) != 1
+            or result.usage.input_tokens != tokens
+            or result.usage.output_tokens != 0
+        ):
+            raise ModelUnavailableError("E5 replay result mismatch")
+        await scope.revalidate()
+        return result.embeddings[0]
     ids = {
         "tenant_id": scope.tenant_id,
         "workspace_id": scope.workspace_id,

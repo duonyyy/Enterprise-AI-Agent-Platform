@@ -1,0 +1,72 @@
+# Dedicated development infrastructure. Never mounts the legacy local volumes.
+name: enterprise-gemini-local
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: platform_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: enterprise_agent_platform
+      PLATFORM_APP_DB_PASSWORD: ${PLATFORM_APP_DB_PASSWORD:?}
+    ports: ["127.0.0.1:15432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../postgres/00-create-platform-app.sh:/docker-entrypoint-initdb.d/00-create-platform-app.sh:ro
+      - ../../artifacts/evidence/local-bootstrap/01-migrations.sql:/docker-entrypoint-initdb.d/01-migrations.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform_owner -d enterprise_agent_platform"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:16379:6379"]
+    volumes: ["redisdata:/data"]
+  qdrant:
+    image: qdrant/qdrant:v1.9.0
+    ports: ["127.0.0.1:16333:6333"]
+    volumes: ["qdrantdata:/qdrant/storage"]
+  minio:
+    image: enterprise-agent-platform-minio:2025-10-15
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+    ports: ["127.0.0.1:19000:9000", "127.0.0.1:19001:9001"]
+    volumes: ["miniodata:/data"]
+  minio-init:
+    image: enterprise-agent-platform-minio:2025-10-15
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+      S3_BUCKET: agent-platform-docs
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test "$$S3_ACCESS_KEY" != "$$MINIO_ROOT_USER"
+        until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do sleep 2; done
+        mc mb --ignore-existing "local/$$S3_BUCKET"
+        mc admin user add local "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY"
+        printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":["arn:aws:s3:::%s"]},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::%s/*"]}]}' "$$S3_BUCKET" "$$S3_BUCKET" >/tmp/local-policy.json
+        mc admin policy create local gemini-local-objects /tmp/local-policy.json
+        mc admin policy attach local gemini-local-objects --user "$$S3_ACCESS_KEY"
+    depends_on: [minio]
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: ["start-dev", "--import-realm", "--hostname=http://127.0.0.1:18080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: local-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+    ports: ["127.0.0.1:18080:8080"]
+    volumes:
+      - keycloakdata:/opt/keycloak/data
+      - ../../artifacts/local-gemini/realm.json:/opt/keycloak/data/import/enterprise-local-realm.json:ro
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  keycloakdata:
+  qdrantdata:
