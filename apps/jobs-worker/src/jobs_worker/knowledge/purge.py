@@ -627,6 +627,16 @@ class KnowledgePurge(KnowledgeMaintenance):
             await session.execute(
                 text(
                     """
+                UPDATE knowledge.document_versions SET compaction_annotations=NULL
+                WHERE """
+                    + SCOPE
+                    + " AND document_id=:document AND compaction_annotations IS NOT NULL"
+                ),
+                params,
+            )
+            await session.execute(
+                text(
+                    """
                 UPDATE knowledge.documents SET title='[purged]',source_uri=NULL,purged_at=clock_timestamp()
                 WHERE """
                     + SCOPE

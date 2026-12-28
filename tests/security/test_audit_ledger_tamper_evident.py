@@ -4,11 +4,10 @@ Verifies cryptographic SHA-256 hash chaining, detection of unauthorized modifica
 and resistance to ledger truncation / record insertion.
 """
 
-import pytest
 from platform_common.audit_ledger import (
+    GENESIS_HASH,
     AuditRecord,
     TamperEvidentLedger,
-    GENESIS_HASH,
 )
 
 

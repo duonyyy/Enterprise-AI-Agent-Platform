@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/model-context-profile.v1.schema.json",
+  "title": "model-context-profile",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "profile_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "profile_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "profile_kind": {
+      "enum": [
+        "test",
+        "provider"
+      ]
+    },
+    "provider_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "model_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "context_window_tokens": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 2147483647
+    },
+    "input_token_limit": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "max_output_tokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "renderer_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "measurement_basis": {
+      "enum": [
+        "test_exact",
+        "provider_exact",
+        "validated_upper_bound"
+      ]
+    },
+    "evidence_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    }
+  },
+  "required": [
+    "schema_version",
+    "profile_ref",
+    "profile_revision",
+    "profile_kind",
+    "provider_ref",
+    "model_ref",
+    "context_window_tokens",
+    "input_token_limit",
+    "max_output_tokens",
+    "renderer_revision",
+    "measurement_basis",
+    "evidence_ref"
+  ],
+  "additionalProperties": false
+}

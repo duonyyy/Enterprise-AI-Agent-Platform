@@ -22,6 +22,14 @@ def build_model_request_id(run_id: str, step_key: str = "generate_answer") -> UU
     return uuid.uuid5(UUID(run_id), name)
 
 
+class ContextBinding(TypedDict):
+    policy_revision: str
+    profile_ref: str
+    profile_revision: str
+    renderer_revision: str
+    evidence_ref: str
+
+
 class AgentRunState(TypedDict, total=False):
     """Execution state for single-turn fixed_plan execution in LangGraph.
 
@@ -36,6 +44,8 @@ class AgentRunState(TypedDict, total=False):
     job_id: str
     agent_version_id: str
     graph_revision: str
+    context_binding: ContextBinding
+    context_compaction_v1: dict[str, object]
     knowledge_context: dict[str, object]
     step_key: str
 

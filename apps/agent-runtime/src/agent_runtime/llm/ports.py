@@ -11,10 +11,21 @@ from agent_contracts.model_contracts import (
     ModelEmbeddingResponse,
     ModelGenerationRequest,
     ModelGenerationResponse,
+    ModelMessage,
     ModelProfile,
     ModelStreamingDelta,
     TokenMeasurement,
 )
+
+
+class ContextAdmissionPort(Protocol):
+    """Local full-request recheck; this port cannot authorize provider dispatch."""
+
+    def validate_request(
+        self, request: ModelGenerationRequest, total_token_limit: int | None
+    ) -> None: ...
+
+    def admit_native(self, tokens: int, total: int | None, framing: int) -> None: ...
 
 
 class GenerationPort(Protocol):
@@ -55,6 +66,20 @@ class EmbeddingPort(Protocol):
     async def embed(self, request: ModelEmbeddingRequest) -> ModelEmbeddingResponse:
         """Generate normalized vector embeddings with finite float validation."""
         ...
+
+
+class RemoteTokenCounter(Protocol):
+    """Native text measurement. Compatibility framing is accounted separately."""
+
+    framing_reserve: int
+
+    async def count_native(
+        self, messages: list[ModelMessage], *, model: str, endpoint: str, auth_header: str
+    ) -> int: ...
+
+    async def count(
+        self, messages: list[ModelMessage], *, model: str, endpoint: str, auth_header: str
+    ) -> TokenMeasurement: ...
 
 
 class TokenProfilePort(Protocol):

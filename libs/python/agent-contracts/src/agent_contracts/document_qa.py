@@ -2,28 +2,20 @@
 
 from __future__ import annotations
 
-import json
 from functools import lru_cache
-from importlib.resources import files
-from pathlib import Path
-from typing import Literal, cast
+from typing import Literal
 from uuid import UUID
 
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from referencing import Registry, Resource
 
+from agent_contracts._schema_resources import read_schema
+
 
 @lru_cache(maxsize=8)
 def canonical_schema(filename: str) -> dict[str, JsonValue]:
-    packaged = files("agent_contracts").joinpath("schemas/" + filename)
-    if packaged.is_file():
-        return cast(dict[str, JsonValue], json.loads(packaged.read_text(encoding="utf-8")))
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent / "contracts/jsonschema" / filename
-        if candidate.is_file():
-            return cast(dict[str, JsonValue], json.loads(candidate.read_text(encoding="utf-8")))
-    raise FileNotFoundError("Required QA contract unavailable")
+    return read_schema(filename, missing_message="Required QA contract unavailable")
 
 
 @lru_cache(maxsize=1)

@@ -71,7 +71,7 @@ Bootstrap và các biến cấu hình ở [CONTRIBUTING.md](../../../../CONTRIBU
 
 ```powershell
 uv run --all-packages --extra text-processing uvicorn agent_runtime.main:app --host 0.0.0.0 --port 8001
-uv run --all-packages --extra text-processing pytest apps/agent-runtime/tests tests/contract/test_step07d_contracts.py -q
+uv run --all-packages --extra text-processing pytest apps/agent-runtime/tests tests/contract/runtime/test_result_and_cancellation.py -q
 ```
 
-Integration riêng cho checkpoint/execution nằm trong `tests/integration/test_langgraph_*.py`; receipt, cancel và phục hồi nằm trong các bộ Step 07-C/D. Chúng cần fixture PostgreSQL/Redis/MinIO và tài nguyên phù hợp. Xem hướng dẫn CI trong CONTRIBUTING trước khi chạy bộ đầy đủ. Kết quả PASS phải gắn với lệnh, commit và môi trường thực chạy; không tái sử dụng số test từ README cũ.
+Integration cho checkpoint, thực thi run, phục hồi và cancellation nằm trong các thư mục tương ứng dưới `tests/integration/runtime/`. Chúng cần fixture PostgreSQL/Redis/MinIO và tài nguyên phù hợp. Xem hướng dẫn CI trong CONTRIBUTING trước khi chạy bộ đầy đủ. Kết quả PASS phải gắn với lệnh, commit và môi trường thực chạy.

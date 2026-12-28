@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/context-build-result.v1.schema.json",
+  "title": "context-build-result",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "snapshot_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "policy_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "profile_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "profile_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "renderer_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "selected_segment_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "minItems": 2,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "omitted_segment_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "minItems": 0,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "selected_group_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "minItems": 1,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "omitted_group_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "minItems": 0,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "input_allowance_tokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "output_reserve_tokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "safety_margin_tokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "measurement": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "basis": {
+          "enum": [
+            "test_exact",
+            "provider_exact",
+            "validated_upper_bound"
+          ]
+        },
+        "profile_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "renderer_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "input_tokens",
+        "basis",
+        "profile_revision",
+        "renderer_revision"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "request_id",
+    "snapshot_ref",
+    "policy_revision",
+    "profile_ref",
+    "profile_revision",
+    "renderer_revision",
+    "selected_segment_ids",
+    "omitted_segment_ids",
+    "selected_group_ids",
+    "omitted_group_ids",
+    "input_allowance_tokens",
+    "output_reserve_tokens",
+    "safety_margin_tokens",
+    "measurement"
+  ],
+  "additionalProperties": false
+}

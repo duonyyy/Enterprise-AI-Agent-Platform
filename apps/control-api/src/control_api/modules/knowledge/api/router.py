@@ -183,6 +183,10 @@ async def publish_version(
         raise KnowledgeError("invalid_request", 400)
     expected = revision(request.headers.get("if-match"))
     async with asyncio.timeout(settings.knowledge_publication_timeout_seconds), _publications:
+        if data.compaction_annotations is not None:
+            return await service.publish(
+                actor(ctx), version_id, expected, data.compaction_annotations
+            )
         return await service.publish(actor(ctx), version_id, expected)
 
 

@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
-import json
 import logging
 import time
 from dataclasses import dataclass
@@ -12,6 +8,7 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException, Request, status
+from platform_common.jwt_codec import decode_jwt_unverified, verify_jwt_hs256
 from platform_common.principal import AuthenticatedPrincipal
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -168,40 +165,11 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
-def _decode_segment(segment: str) -> dict[str, Any]:
-    try:
-        padded = segment + "=" * (-len(segment) % 4)
-        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
-        value = json.loads(decoded)
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise _unauthorized("Malformed bearer token") from exc
-    if not isinstance(value, dict):
-        raise _unauthorized("Malformed bearer token")
-    return value
-
-
-def _verify_hs256_signature(signing_input: bytes, signature_segment: str, secrets: list[str]) -> bool:
-    try:
-        supplied = base64.urlsafe_b64decode(signature_segment + "=" * (-len(signature_segment) % 4))
-    except ValueError:
-        return False
-
-    for secret in secrets:
-        if not secret:
-            continue
-        expected = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
-        if hmac.compare_digest(expected, supplied):
-            return True
-    return False
-
-
 def _decode_and_verify_jwt(token: str) -> dict[str, Any]:
-    parts = token.split(".")
-    if len(parts) != 3:
-        raise _unauthorized("Malformed bearer token")
-    encoded_header, encoded_payload, encoded_signature = parts
-    header = _decode_segment(encoded_header)
-    payload = _decode_segment(encoded_payload)
+    try:
+        header, payload, _, _ = decode_jwt_unverified(token)
+    except ValueError as exc:
+        raise _unauthorized("Malformed bearer token") from exc
     if header.get("alg") != "HS256" or header.get("typ") not in (None, "JWT"):
         raise _unauthorized("Unsupported bearer token algorithm")
 
@@ -224,13 +192,20 @@ def _decode_and_verify_jwt(token: str) -> dict[str, Any]:
         }
 
     # Otherwise, this is a scoped API token (signed by runtime_jwt_secret or jwt_secret_key)
-    signing_input = f"{encoded_header}.{encoded_payload}".encode("ascii")
     candidate_secrets = [settings.jwt_secret_key.get_secret_value()]
     runtime_sec = settings.runtime_jwt_secret.get_secret_value()
     if runtime_sec and len(runtime_sec) >= 32 and runtime_sec not in candidate_secrets:
         candidate_secrets.append(runtime_sec)
 
-    if not _verify_hs256_signature(signing_input, encoded_signature, candidate_secrets):
+    for secret in candidate_secrets:
+        if not secret:
+            continue
+        try:
+            payload = verify_jwt_hs256(token, secret)
+            break
+        except ValueError:
+            continue
+    else:
         raise _unauthorized("Invalid bearer token signature")
 
     now = int(time.time())

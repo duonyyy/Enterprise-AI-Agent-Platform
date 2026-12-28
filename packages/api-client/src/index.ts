@@ -617,7 +617,7 @@ export class ControlApiClientV2 {
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const mergedSignal = options.signal
-      ? anySignal([options.signal, controller.signal])
+      ? AbortSignal.any([options.signal, controller.signal])
       : controller.signal;
 
     try {
@@ -1308,18 +1308,6 @@ export class ControlApiClientV2 {
       }
     );
   }
-}
-
-function anySignal(signals: AbortSignal[]): AbortSignal {
-  const controller = new AbortController();
-  for (const signal of signals) {
-    if (signal.aborted) {
-      controller.abort();
-      return controller.signal;
-    }
-    signal.addEventListener("abort", () => controller.abort(), { once: true });
-  }
-  return controller.signal;
 }
 
 export const defaultApiClient = new ControlApiClientV2();

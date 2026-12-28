@@ -37,7 +37,9 @@ def fingerprint(body):
 
 
 class LiveGeminiProvider:
-    def __init__(self, evidence: Path):
+    COUNT_CALL_LIMIT = 12
+
+    def __init__(self, evidence: Path, *, journal: Path | None = None):
         if os.environ.get("RUN_LIVE_MODEL_TESTS") != "1":
             raise RuntimeError("Live generation is not enabled for this invocation")
         if (
@@ -54,7 +56,9 @@ class LiveGeminiProvider:
         if not self._key:
             raise RuntimeError("Missing locally provisioned Gemini key")
         # Fixed across reruns of this authorization. Never delete/reset automatically.
-        self.journal = Path(os.environ["STEP09A_LIVE_CALL_JOURNAL"]).resolve()
+        self.journal = (
+            journal if journal is not None else Path(os.environ["STEP09A_LIVE_CALL_JOURNAL"])
+        ).resolve()
         if self.journal.exists():
             raise RuntimeError("Generation permission already consumed; inspect its durable marker")
         self.journal.parent.mkdir(parents=True, exist_ok=True)
@@ -108,7 +112,7 @@ class LiveGeminiProvider:
             raise ValueError("Unapproved live path")
         if is_count:
             with self.guard:
-                if self.count_calls >= 12:
+                if self.count_calls >= self.COUNT_CALL_LIMIT:
                     raise ValueError("Token counting limit exhausted")
                 self.count_calls += 1
             if body.get("generateContentRequest", {}).get("model") != f"models/{MODEL}":

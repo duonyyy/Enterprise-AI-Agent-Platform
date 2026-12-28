@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/execution-state.v3.schema.json",
+  "title": "ExecutionState",
+  "description": "Private sparse r1c_text_v1 state. Context metadata pins revisions only; plans and snapshots stay transient.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tenant_id": {
+      "$ref": "execution-state.v1.schema.json#/properties/tenant_id"
+    },
+    "workspace_id": {
+      "$ref": "execution-state.v1.schema.json#/properties/workspace_id"
+    },
+    "run_id": {
+      "$ref": "execution-state.v1.schema.json#/properties/run_id"
+    },
+    "job_id": {
+      "$ref": "execution-state.v1.schema.json#/properties/job_id"
+    },
+    "agent_version_id": {
+      "$ref": "execution-state.v1.schema.json#/properties/agent_version_id"
+    },
+    "model_config_id": {
+      "$ref": "execution-state.v1.schema.json#/properties/model_config_id"
+    },
+    "step_key": {
+      "$ref": "execution-state.v1.schema.json#/properties/step_key"
+    },
+    "spec": {
+      "$ref": "execution-state.v1.schema.json#/properties/spec"
+    },
+    "inputs": {
+      "$ref": "execution-state.v1.schema.json#/properties/inputs"
+    },
+    "settings": {
+      "$ref": "execution-state.v1.schema.json#/properties/settings"
+    },
+    "requested_provider": {
+      "$ref": "execution-state.v1.schema.json#/properties/requested_provider"
+    },
+    "requested_model": {
+      "$ref": "execution-state.v1.schema.json#/properties/requested_model"
+    },
+    "system_prompt": {
+      "$ref": "execution-state.v1.schema.json#/properties/system_prompt"
+    },
+    "user_message": {
+      "$ref": "execution-state.v1.schema.json#/properties/user_message"
+    },
+    "status": {
+      "$ref": "execution-state.v1.schema.json#/properties/status"
+    },
+    "error_code": {
+      "$ref": "execution-state.v1.schema.json#/properties/error_code"
+    },
+    "error_message": {
+      "$ref": "execution-state.v1.schema.json#/properties/error_message"
+    },
+    "generation_output": {
+      "$ref": "execution-state.v1.schema.json#/properties/generation_output"
+    },
+    "finalization_intent": {
+      "$ref": "execution-state.v1.schema.json#/properties/finalization_intent"
+    },
+    "graph_revision": {
+      "const": "r1c_text_v1"
+    },
+    "context_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "policy_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "profile_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "profile_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "renderer_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "evidence_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "policy_revision",
+        "profile_ref",
+        "profile_revision",
+        "renderer_revision",
+        "evidence_ref"
+      ]
+    }
+  }
+}

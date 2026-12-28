@@ -1,0 +1,401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/compaction-request.v1.schema.json",
+  "title": "compaction-request",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "context": {
+      "$ref": "https://enterprise.vinai.vn/contracts/context-build-request.v1.schema.json"
+    },
+    "expected_head": {
+      "type": "object",
+      "properties": {
+        "checkpoint_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "context_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "lease_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "checkpoint_ref",
+        "context_revision",
+        "lease_ref"
+      ],
+      "additionalProperties": false
+    },
+    "authority_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "evaluated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source_valid_until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "trigger_permille": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "target_permille": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "min_savings_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "min_savings_permille": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "tail_groups": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 8
+        },
+        "cooldown_groups": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 16
+        },
+        "max_attempts_per_snapshot": {
+          "const": 1
+        },
+        "max_activations_per_run": {
+          "const": 16
+        },
+        "candidate_max_bytes": {
+          "const": 262144
+        },
+        "max_attempts_per_run": {
+          "const": 32
+        }
+      },
+      "required": [
+        "revision",
+        "trigger_permille",
+        "target_permille",
+        "min_savings_tokens",
+        "min_savings_permille",
+        "tail_groups",
+        "cooldown_groups",
+        "max_attempts_per_snapshot",
+        "max_activations_per_run",
+        "candidate_max_bytes",
+        "max_attempts_per_run"
+      ],
+      "additionalProperties": false
+    },
+    "boundary": {
+      "type": "object",
+      "properties": {
+        "safe": {
+          "type": "boolean"
+        },
+        "blocked_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_running",
+                "waiting_approval",
+                "pending_effect",
+                "pending_checkpoint_writes",
+                "cancel_requested",
+                "lease_invalid",
+                "terminal"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "has_prior_compaction": {
+          "type": "boolean"
+        },
+        "new_complete_groups_since_last": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "attempts_for_snapshot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "activations_for_run": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "attempts_for_run": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "safe",
+        "blocked_reason",
+        "has_prior_compaction",
+        "new_complete_groups_since_last",
+        "attempts_for_snapshot",
+        "activations_for_run",
+        "attempts_for_run"
+      ],
+      "additionalProperties": false
+    },
+    "continuity": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "category": {
+            "enum": [
+              "goal",
+              "constraint",
+              "decision",
+              "failed_test",
+              "failed_attempt",
+              "open_issue",
+              "next_action",
+              "evidence"
+            ]
+          },
+          "span": {
+            "type": "object",
+            "properties": {
+              "segment_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "quote": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 262144
+              }
+            },
+            "required": [
+              "segment_id",
+              "start",
+              "end",
+              "quote"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "item_id",
+          "category",
+          "span"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "annotations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "extraction_allowed": {
+            "type": "boolean"
+          },
+          "archive_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "highlights": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "segment_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 2147483647
+                },
+                "end": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "quote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 262144
+                }
+              },
+              "required": [
+                "segment_id",
+                "start",
+                "end",
+                "quote"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 128,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "group_id",
+          "extraction_allowed",
+          "archive_ref",
+          "highlights"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "source_digests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "segment_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "content_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "segment_id",
+          "content_hash"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 2,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "execution_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "checkpoint",
+              "tool_operation",
+              "approval",
+              "artifact"
+            ]
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 128,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "schema_version",
+    "request_id",
+    "context",
+    "expected_head",
+    "authority_revision",
+    "evaluated_at",
+    "source_valid_until",
+    "policy",
+    "boundary",
+    "continuity",
+    "annotations",
+    "source_digests",
+    "execution_refs"
+  ],
+  "additionalProperties": false
+}

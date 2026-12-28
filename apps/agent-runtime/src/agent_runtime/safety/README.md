@@ -127,7 +127,7 @@ flowchart TD
 ### Các lệnh kiểm thử thực tế đã xác minh
 ```powershell
 # Chạy bộ test truy vết OpenTelemetry bao phủ các span guardrails và kiểm thử trực tiếp AST
-python -m pytest tests/contract/test_opentelemetry_tracing.py -v
+python -m pytest tests/contract/platform/test_opentelemetry_tracing.py -v
 ```
 *Bằng chứng thực tế*: **3 passed in 0.12s**.
 

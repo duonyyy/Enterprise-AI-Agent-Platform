@@ -619,6 +619,7 @@ export default function AgentsPage({
 
       {/* Create Agent Modal */}
       <AgentCreateModal
+        workspaceId={workspaceId}
         key={`create-${workspaceId}:${actorId}`}
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}

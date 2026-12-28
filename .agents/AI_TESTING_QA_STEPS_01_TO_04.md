@@ -115,8 +115,8 @@ Chỉ chạy sau preflight và khi được giao VERIFY. Dùng --collect-only -q
 
 ~~~powershell
 uv run --no-sync python -B scripts/validate_database_schema.py
-uv run --no-sync pytest tests/contract/test_validate_database_schema.py tests/contract/test_platform_common_rls.py tests/contract/test_migration_tooling.py -q
-uv run --no-sync pytest tests/integration/test_rls_requires_context.py tests/integration/test_migration_runner.py tests/integration/test_storage_durability_and_recovery.py tests/integration/test_immutability.py -q
+uv run --no-sync pytest tests/contract/platform/test_validate_database_schema.py tests/contract/platform/test_rls_context.py tests/contract/platform/test_migration_tooling.py -q
+uv run --no-sync pytest tests/integration/database/test_rls_requires_context.py tests/integration/database/test_migration_runner.py tests/integration/database/test_backup_restore.py tests/integration/database/test_immutability.py -q
 ~~~
 
 ## 6. Bước 02 — OIDC, session, rotation và revocation
@@ -147,8 +147,8 @@ Tách boundary:
 | BH02-08 | P1 | Redis outage/timeout verify/logout/rotate, recovery. | Fail closed, không leak secret/hồi sinh token hoặc giả revoke/refresh thành công. | Owned fault; failure contract. |
 
 ~~~powershell
-uv run --no-sync pytest tests/security/test_authentication_security.py apps/control-api/tests/test_auth_api.py apps/control-api/tests/test_oidc_crypto.py apps/control-api/tests/test_oidc_validation.py -q
-uv run --no-sync pytest tests/integration/test_redis_revocation.py tests/integration/test_oidc_e2e_real_postgres.py -q
+uv run --no-sync pytest tests/security/identity/test_authentication_sessions.py apps/control-api/tests/identity/test_auth_api.py apps/control-api/tests/identity/test_oidc_crypto.py apps/control-api/tests/identity/test_oidc_validation.py -q
+uv run --no-sync pytest tests/integration/identity/test_redis_revocation.py tests/integration/identity/test_oidc_session.py -q
 ~~~
 
 ## 7. Bước 03 — Workspace, invitation và RBAC
@@ -170,9 +170,9 @@ Quyết định đã duyệt cho 03-D: Owner quản lý 5 roles, Admin chỉ Dev
 | BH03-07 | P1 | Browser workspace/actor switch, late responses, multi-tab logout, lost response rồi refetch. | Clear/abort/ignore scope cũ; không retarget tab khác hoặc blind retry bằng precondition mới/regrant. | Rendered browser/HTTP;03-D UI. |
 
 ~~~powershell
-uv run --no-sync pytest apps/control-api/tests/test_workspace_memberships_api.py apps/control-api/tests/test_workspace_invitations_api.py apps/control-api/tests/test_invitation_acceptance_unit.py tests/security/test_cross_tenant_isolation.py -q
-uv run --no-sync pytest tests/integration/test_workspace_invitations_concurrency_postgres.py tests/integration/test_invitation_acceptance_real_postgres_redis.py tests/integration/test_workspace_rbac_real_postgres_redis.py -q
-uv run --no-sync pytest tests/integration/test_invitation_acceptance_browser_e2e.py tests/integration/test_workspace_rbac_browser_e2e.py -q
+uv run --no-sync pytest apps/control-api/tests/workspaces/test_memberships_api.py apps/control-api/tests/workspaces/test_invitations_api.py apps/control-api/tests/workspaces/test_invitation_acceptance.py -q
+uv run --no-sync pytest tests/integration/workspaces/test_invitation_concurrency.py tests/integration/workspaces/test_invitation_acceptance.py tests/integration/workspaces/test_rbac.py -q
+uv run --no-sync pytest tests/integration/workspaces/test_invitation_browser.py tests/integration/workspaces/test_rbac_browser.py -q
 ~~~
 
 File invitations_concurrency có các ca 03-B delivery/lock races; không suy đã bao phủ accept03-C từ tên. Browser cần engine/dependencies riêng; skipped không chứng minh UI đạt.
@@ -228,11 +228,10 @@ RF04 là snapshot finding/evidence, không là bản sửa hoặc phê duyệt s
 Private probes: artifacts/evidence/final-step04-review-20261117/test_remaining_defects.py và artifacts/evidence/review-all04-20261117/ui-save-race.mjs. Review oracle rồi đưa regression public đúng chỗ khi được giao; không force-add artifacts/chạy subset để né A13/A14.
 
 ~~~powershell
-uv run --no-sync pytest tests/contract/test_agent_spec_validation.py tests/contract/test_agent_spec_roundtrip.py tests/contract/test_r04c01_seal_fail_closed.py tests/contract/test_r04d_agent_promotions.py -q
-uv run --no-sync pytest apps/control-api/tests/test_agent_service.py apps/control-api/tests/test_agent_validation_service.py apps/control-api/tests/test_agent_publish_api.py apps/control-api/tests/test_agent_promotion_api.py apps/control-api/tests/test_if_match_dependency.py -q
-uv run --no-sync pytest tests/integration/test_agent_draft_crud_real_postgres.py tests/integration/test_agent_publish_real_postgres.py tests/integration/test_agent_repository_fixes_real_postgres.py -q
-node --experimental-strip-types --test apps/studio-web/tests/*.test.ts
-pnpm --filter @enterprise/api-client test
+uv run --no-sync pytest tests/contract/agents/test_spec_validation.py tests/contract/agents/test_seal_fail_closed.py tests/contract/agents/test_promotions.py -q
+uv run --no-sync pytest apps/control-api/tests/agents/test_draft_service.py apps/control-api/tests/agents/test_validation_service.py apps/control-api/tests/agents/test_publish_api.py apps/control-api/tests/agents/test_promotion_api.py apps/control-api/tests/agents/test_if_match_dependency.py -q
+uv run --no-sync pytest tests/integration/agents/test_draft_crud.py tests/integration/agents/test_publish.py tests/integration/agents/test_publication_repository.py tests/integration/agents/test_publication_authority.py -q
+pnpm --filter studio-web test
 pnpm --filter studio-web build
 ~~~
 

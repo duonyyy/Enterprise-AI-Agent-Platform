@@ -40,6 +40,65 @@ def main():
 
         me = api("GET", "/v1/auth/me")
         assert me["subject"] == state["realm_user_id"]
+        if sys.argv[1] == "verify-r1c":
+            pins = state["r1c_offline"]
+            assert pins["model"] == "gemini-3.5-flash"
+            page.goto(ORIGIN + f"/w/{state['workspace_id']}/runs?agent={pins['agent_id']}")
+            page.get_by_label("Câu hỏi", exact=True).fill("Kiểm tra bộ đếm R1-C offline.")
+            with page.expect_response(
+                lambda r: r.url.endswith("/runtime-api/v1/runs") and r.request.method == "POST"
+            ) as accepted:
+                page.get_by_role("button", name="Gửi câu hỏi", exact=True).click()
+            assert accepted.value.status == 202
+            print(accepted.value.json()["run_id"], flush=True)
+            expect(page.get_by_text("execution_backend_unavailable", exact=False).first).to_be_visible()
+            return
+        if sys.argv[1] == "r1c":
+            prefix = f"/v1/workspaces/{state['workspace_id']}"
+            slug = "r1c-flash-offline"
+            target = "gemini-3.5-flash"
+            model = next((m for m in api("GET", prefix + "/models")["items"]
+                          if m["name"] == "R1-C Flash Offline"), None)
+            if model is None:
+                model = api("POST", prefix + "/models", {
+                    "name": "R1-C Flash Offline", "provider": "gemini",
+                    "providerModelId": target, "secretRef": "r1c-offline-disabled",
+                    "settings": {"max_output_tokens": 2048},
+                })
+            assert (model["provider"], model["providerModelId"]) == ("gemini", target)
+            agent = next((a for a in api("GET", prefix + "/agents")["items"]
+                          if a["slug"] == slug), None)
+            if agent is None:
+                agent = api("POST", prefix + "/agents", {
+                    "slug": slug, "display_name": "R1-C Flash Offline",
+                    "spec": {"schemaVersion": "1.0", "kind": "Agent", "metadata": {"name": slug},
+                             "mode": "fixed_plan", "modelRef": model["id"],
+                             "persona": {"instructions": "Trả lời ngắn gọn bằng tiếng Việt."},
+                             "limits": {"maxSteps": 1, "maxTotalTokens": 16000}},
+                })
+            path = prefix + f"/agents/{agent['agent_id']}"
+            detail = api("GET", path)
+            assert detail["spec"]["modelRef"] == model["id"]
+            publications = api("GET", path + "/publications")["items"]
+            current = next((p for p in publications if p["environment"] == "development"), None)
+            if current is None:
+                version = api("POST", path + "/publish", {"expected_revision": 1},
+                              {"Idempotency-Key": str(uuid4())})
+                api("POST", path + "/promotions", {
+                    "agent_version_id": version["agent_version_id"], "environment": "development",
+                    "expected_publication_revision": 0})
+                current = next(p for p in api("GET", path + "/publications")["items"]
+                               if p["environment"] == "development")
+                assert current["agent_version_id"] == version["agent_version_id"]
+            state["r1c_offline"] = {
+                "agent_id": agent["agent_id"],
+                "model_id": model["id"],
+                "agent_version_id": current["agent_version_id"],
+                "model": target,
+            }
+            save()
+            print(state["r1c_offline"])
+            return
         if sys.argv[1] == "verify-existing":
             run = json.loads((DIRECTORY / "ui-verification.json").read_text(encoding="utf8"))
             assert run["status"] == "PASS"

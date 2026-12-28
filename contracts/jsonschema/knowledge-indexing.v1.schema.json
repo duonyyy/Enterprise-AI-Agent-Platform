@@ -167,6 +167,13 @@
     "PublishRequest": {
       "additionalProperties": false,
       "properties": {
+        "compaction_annotations": {
+          "anyOf": [
+            {"$ref": "knowledge-compaction-annotations.v1.schema.json"},
+            {"type": "null"}
+          ],
+          "default": null
+        },
         "schema_version": {
           "const": "1.0",
           "default": "1.0",

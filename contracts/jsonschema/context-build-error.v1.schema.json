@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/context-build-error.v1.schema.json",
+  "title": "context-build-error",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "code": {
+      "enum": [
+        "CONTEXT_INPUT_INVALID",
+        "CONTEXT_PROFILE_UNAVAILABLE",
+        "CONTEXT_INVALID_BUDGET",
+        "CONTEXT_COUNTER_UNSUPPORTED",
+        "CONTEXT_BUDGET_EXCEEDED"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "request_id",
+    "code"
+  ],
+  "additionalProperties": false
+}

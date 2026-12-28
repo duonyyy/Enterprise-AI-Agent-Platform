@@ -155,7 +155,7 @@ def profile(model_id: str) -> dict:
                 "model_config_id": model_id,
                 "adapter": "openai-chat",
                 "endpoint_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-                "utf8_bound_verified": False,
+                "token_policy": "gemini_count_tokens_estimate",
                 "profile": {
                     "provider": "gemini",
                     "modelId": MODEL,
@@ -179,6 +179,28 @@ def profile(model_id: str) -> dict:
             }
         ]
     }
+
+
+def worker_routes(state: dict, configured: dict | None = None) -> dict:
+    """Preserve every trusted route, adding the local trial only when absent."""
+    routes = {"routes": list(configured["routes"])} if configured is not None else profile(state["model_id"])
+    pins = state.get("r1c_once")
+    if pins is not None:
+        if pins["model_id"] == state["model_id"]:
+            raise ValueError("Unexpected R1-C model binding")
+        if any(r["model_config_id"] == pins["model_id"] for r in routes["routes"]):
+            return routes
+        if pins["model"] != "gemini-3.6-flash":
+            raise ValueError("Provision pricing in routes.json for additional models")
+        flash = profile(pins["model_id"])["routes"][0]
+        flash["profile"]["modelId"] = pins["model"]
+        flash["profile"]["pricing"] = {
+            "pricingVersion": "google-standard-local-20261227",
+            "costPerPromptTokenUsd": "0.00000075",
+            "costPerCompletionTokenUsd": "0.00000375",
+        }
+        routes["routes"].append(flash)
+    return routes
 
 
 def app_environment() -> dict[str, str]:
@@ -244,7 +266,6 @@ def app_environment() -> dict[str, str]:
             "KNOWLEDGE_OFFICE_PROCESSING_ENABLED": "false",
             "KNOWLEDGE_PDF_OCR_PROCESSING_ENABLED": "false",
             "INVITATIONS_ENABLED": "false",
-            "MODEL_GATEWAY_GEMINI_LOCAL_ENABLED": "true",
             "MODEL_GATEWAY_ALLOW_LOCAL_ENDPOINTS": "false",
             "MODEL_GATEWAY_CONFIG_PATH": str(DIRECTORY / "routes.json"),
             "QDRANT_HEALTH_URL": "http://127.0.0.1:16333/healthz",
@@ -350,6 +371,9 @@ def serve() -> None:
             if any(p.poll() is not None for p, _ in children):
                 raise RuntimeError("A local component exited; inspect its ignored log")
             state = read_json("state.json")
+            if os.environ.get("LOCAL_R1C_OFFLINE") == "1" and "r1c_offline" not in state:
+                time.sleep(1)
+                continue
             if state.get("provisioned") and not started:
                 runtime = spawn(
                     "runtime",
@@ -382,6 +406,21 @@ def serve() -> None:
                     + state["workspace_id"].replace("-", "_").upper()
                     + "_GEMINI_LOCAL_KEY"
                 )
+                if "r1c_once" in state and os.environ.get("LOCAL_R1C_OFFLINE") != "1":
+                    write_json("worker-routes.json", worker_routes(state, read_json("routes.json")))
+                    worker_env.update(
+                        RUN_R1C_TOKENIZER_DIR="",
+                        MODEL_GATEWAY_CONFIG_PATH=str(DIRECTORY / "worker-routes.json"),
+                    )
+                elif "r1c_offline" in state:
+                    pins = state["r1c_offline"]
+                    if pins["model"] != "gemini-3.5-flash":
+                        raise ValueError("Unexpected offline model")
+                    worker_env.update(
+                        RUN_R1C_AGENT_VERSION_ID=pins["agent_version_id"],
+                        RUN_R1C_MODEL_CONFIG_ID=pins["model_id"],
+                        RUN_R1C_TOKENIZER_DIR=str(DIRECTORY / "r1c-tokenizer"),
+                    )
                 worker_env[key_name] = dotenv_values(ROOT / ".env")["MODEL_LIVE_API_KEY"]
                 spawn(
                     "worker",
@@ -395,7 +434,7 @@ def serve() -> None:
                         "phase": "ready",
                         "supervisor_pid": os.getpid(),
                         "url": ORIGIN
-                        + f"/w/{state['workspace_id']}/runs?agent={state['agent_id']}",
+                        + f"/w/{state['workspace_id']}/runs?agent={state.get('r1c_once', state.get('r1c_offline', state))['agent_id']}",
                     },
                 )
             time.sleep(1)

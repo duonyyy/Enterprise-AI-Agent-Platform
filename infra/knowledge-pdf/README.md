@@ -82,8 +82,14 @@ compatible readers, immutable originals/artifacts/grants and history.
 Reproduce in an authorized, isolated Docker fixture environment:
 
 ```powershell
+.venv/Scripts/python.exe infra/knowledge-pdf/prepare_context.py
 docker --context desktop-linux build -t eap-c4-pdf:qualification infra/knowledge-pdf
 ```
+
+Preparation copies `infra/parser-runtime/build_runtime.py` into this isolated
+context as ignored `build_runtime.py`. Edit the shared source and rerun preparation
+before every build; do not edit the generated copy. Existing locks, base image,
+PDFium overlay and qualification profile remain the build inputs.
 
 Pin the resulting image ID in a new private evidence folder. The integration
 test records original PDF bytes before dispatch and page/crop hashes afterward.

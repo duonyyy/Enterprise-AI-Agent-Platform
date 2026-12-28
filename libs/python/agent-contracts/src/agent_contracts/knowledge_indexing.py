@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .knowledge_compaction import KnowledgeCompactionAnnotations
 from .knowledge_intake import canonical_intake
 
 
@@ -68,6 +69,7 @@ class PublishRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal["1.0"] = "1.0"
+    compaction_annotations: KnowledgeCompactionAnnotations | None = None
 
 
 class IndexReadyEvent(BaseModel):

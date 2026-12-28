@@ -5,6 +5,9 @@
   "type": "module",
   "main": "./src/index.ts",
   "scripts": {
-    "test": "node --experimental-strip-types --test src/*.test.ts"
+    "test": "node --experimental-strip-types --test tests/*/*.test.ts"
+  },
+  "dependencies": {
+    "eventsource-parser": "4.1.3"
   }
 }

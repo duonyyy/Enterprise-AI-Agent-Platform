@@ -21,6 +21,7 @@ from agent_contracts.model_contracts import (
     ModelGenerationResponse,
     ModelMessage,
     ModelPricing,
+    ModelProfile,
     ModelStreamingDelta,
     ModelUsage,
     TokenMeasurement,
@@ -32,7 +33,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agent_runtime.auth import RuntimePrincipal
-from agent_runtime.llm.adapters.gemini_tokens import GeminiTokenCounter
 from agent_runtime.llm.authority import (
     IngestModelScope,
     ModelAuthority,
@@ -57,7 +57,15 @@ from agent_runtime.llm.errors import (
     ModelTimeoutError,
     ModelUnavailableError,
 )
-from agent_runtime.llm.ports import EmbeddingPort, GenerationPort, StreamingPort, TokenProfilePort
+from agent_runtime.llm.ports import (
+    ContextAdmissionPort,
+    EmbeddingPort,
+    GenerationPort,
+    RemoteTokenCounter,
+    StreamingPort,
+    TokenProfilePort,
+)
+from agent_runtime.llm.request_measurement import measure_generation_request
 from agent_runtime.llm.response_receipt import (
     ReceiptIdentity,
     ResponseReceiptPort,
@@ -92,7 +100,9 @@ class ModelGateway:
     ) -> int:
         """Measure evidence with the same token policy used by full model admission."""
         profile = self._authority.profile_for_measurement(model_config_id)
-        if profile.provider == "gemini":
+        if self._admitted_routes is not None and model_config_id not in self._admitted_routes:
+            raise ModelContextTooLargeError("Unverified evidence route")
+        if model_config_id in self.remote_count_routes:
             if self._session_factory is None:
                 raise ModelUnavailableError("Scoped counting session unavailable")
             async with self._session_factory() as session:
@@ -107,30 +117,28 @@ class ModelGateway:
                     job_id=job_id,
                 )
                 await session.commit()
-            measurement = await self._count_gemini(
+            measurement = await self._count_remote(
                 binding, secret_ref, principal, [ModelMessage(role="user", content=content)]
             )
         else:
-            measurement = self._profiler.measure(profile, content)
-        if measurement.basis == "unknown" and not (
-            profile.provider == "gemini" and self._gemini_local_estimates_allowed
-        ):
+            measurement = self.local_token_profiler(model_config_id).measure(profile, content)
+        if measurement.basis == "unknown" and model_config_id not in self.remote_count_routes:
             raise ModelContextTooLargeError("Verified evidence token profile required")
         return measurement.input_tokens
 
-    async def _count_gemini(
+    async def _count_remote(
         self,
         binding: ModelBinding,
         secret_ref: str | None,
         principal: RuntimePrincipal,
         messages: list[ModelMessage],
     ) -> TokenMeasurement:
-        if self._gemini_counter is None or not secret_ref or not binding.endpoint_url:
-            raise ModelUnavailableError("Scoped Gemini token counter unavailable")
+        if self._remote_counter is None or not secret_ref or not binding.endpoint_url:
+            raise ModelUnavailableError("Scoped remote token counter unavailable")
         secret = self._secrets.resolve(
             "model-gateway", UUID(principal.tenant_id), UUID(principal.workspace_id), secret_ref
         )
-        return await self._gemini_counter.count(
+        return await self._remote_counter.count(
             messages,
             model=binding.profile.model_id,
             endpoint=binding.endpoint_url,
@@ -190,14 +198,21 @@ class ModelGateway:
         ready_capabilities: frozenset[str] = frozenset(),
         response_store: ResponseReceiptPort | None = None,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
-        gemini_counter: GeminiTokenCounter | None = None,
-        gemini_local_estimates_allowed: bool = False,
+        remote_counter: RemoteTokenCounter | None = None,
+        remote_count_routes: frozenset[UUID] = frozenset(),
+        admitted_routes: frozenset[UUID] | None = None,
+        route_profilers: dict[UUID, TokenProfilePort] | None = None,
+        counter_evidence: dict[UUID, str] | None = None,
+        r1c_profiles: dict[UUID, ModelProfile] | None = None,
+        knowledge_compaction_profiles: dict[UUID, ModelProfile] | None = None,
     ) -> None:
         if not 0 < timeout_seconds <= 300:
             raise ValueError("Model timeout must be in (0, 300]")
         self._ledger = budget_ledger
         self._secrets = secret_resolver
         self._profiler = token_profiler
+        self._route_profilers = dict(route_profilers or {})
+        self.counter_evidence = dict(counter_evidence or {})
         self._generation = generation_adapter
         self._streaming = streaming_adapter
         self._embedding = embedding_adapter
@@ -206,8 +221,15 @@ class ModelGateway:
         self._ready_capabilities = ready_capabilities
         self._response_store = response_store
         self._session_factory = session_factory
-        self._gemini_counter = gemini_counter
-        self._gemini_local_estimates_allowed = gemini_local_estimates_allowed
+        self._remote_counter = remote_counter
+        self.remote_count_routes = remote_count_routes
+        self._admitted_routes = admitted_routes
+        self.r1c_profiles = dict(r1c_profiles or {})
+        self._context_profiles = self.r1c_profiles | (knowledge_compaction_profiles or {})
+        self.knowledge_compaction_profiles = dict(knowledge_compaction_profiles or {})
+
+    def local_token_profiler(self, model_config_id: UUID) -> TokenProfilePort:
+        return self._route_profilers.get(model_config_id, self._profiler)
 
     @property
     def ready_capabilities(self) -> frozenset[str]:
@@ -729,6 +751,34 @@ class ModelGateway:
             raise ModelTimeoutError("Deadline expired before dispatch")
         return remaining
 
+    async def _admit_text(
+        self,
+        binding: ModelBinding,
+        secret_ref: str | None,
+        request: ModelGenerationRequest,
+        admission: ContextAdmissionPort,
+        total: int | None,
+    ) -> int:
+        if self._remote_counter is None or not secret_ref or not binding.endpoint_url:
+            raise ModelUnavailableError("Remote counting unavailable")
+        secret = self._secrets.resolve(
+            "model-gateway", request.tenant_id, request.workspace_id, secret_ref
+        )
+        count = await self._remote_counter.count_native(
+            request.messages,
+            model=binding.profile.model_id,
+            endpoint=binding.endpoint_url,
+            auth_header="Bearer " + secret.expose_secret(),
+        )
+        admission.admit_native(count, total, self._remote_counter.framing_reserve)
+        logger.info(
+            "R1-C request=%s native_tokens=%d framing_reserve=%d",
+            request.request_id,
+            count,
+            self._remote_counter.framing_reserve,
+        )
+        return count + self._remote_counter.framing_reserve
+
     async def _prepare(
         self,
         session: AsyncSession,
@@ -740,6 +790,7 @@ class ModelGateway:
         stream: bool = False,
         total_token_limit: int | None = None,
         lease: LeaseIdentity | None = None,
+        context_admission: ContextAdmissionPort | None = None,
     ) -> tuple[ModelGenerationRequest, ModelBinding, AdmissionEnvelope]:
         binding, secret_ref, settings = await self._authorize(
             session, request, principal, run_id, job_id
@@ -768,49 +819,75 @@ class ModelGateway:
         fmt = settings.get("response_format")
         if request.response_format is not None and request.response_format != fmt:
             raise ModelPolicyDeniedError("Response format must match the published snapshot")
-        if (
-            request.tools
-            and not profile.capabilities.supports_tools
-            or fmt
-            and not profile.capabilities.supports_json_schema
+        uses_tools = bool(request.tools) or any(
+            message.role == "tool" or message.tool_calls or message.tool_call_id
+            for message in request.messages
+        )
+        if (uses_tools and not profile.capabilities.supports_tools) or (
+            fmt and not profile.capabilities.supports_json_schema
         ):
             raise ModelPolicyDeniedError("Unsupported model capability")
         if stream and (not profile.capabilities.supports_stream or self._streaming is None):
             raise ModelPolicyDeniedError("Streaming is unavailable")
-        # Include roles, names, tool IDs and schema, not just message content.
-        if profile.provider == "gemini":
-            if request.tools or fmt or stream:
-                raise ModelPolicyDeniedError("Gemini route supports single-turn plain text only")
-            await session.commit()
-            measurement = await self._count_gemini(binding, secret_ref, principal, request.messages)
-        else:
-            measurement = self._profiler.measure(
-                profile,
-                canonicalize_json(
-                    {
-                        "messages": [m.model_dump(mode="json") for m in request.messages],
-                        "response_format": fmt,
-                    }
-                ).decode(),
-                tools=[t.model_dump() for t in request.tools] if request.tools else None,
-            )
-        if measurement.basis == "unknown" and not (
-            profile.provider == "gemini" and self._gemini_local_estimates_allowed
+        if context_admission is not None:
+            if (
+                stream
+                or fmt
+                or request.tools
+                or self._context_profiles.get(request.model_config_id) != profile
+            ):
+                raise ModelPolicyDeniedError("Unsupported R1-C turn")
+            context_admission.validate_request(request, total_token_limit)
+        if (
+            self._admitted_routes is not None
+            and request.model_config_id not in self._admitted_routes
         ):
             raise ModelPolicyDeniedError("Verified counting profile is required")
+        remote = request.model_config_id in self.remote_count_routes
+        if remote and (request.tools or fmt or stream):
+            raise ModelPolicyDeniedError("Remote counter requires a text envelope")
+        if context_admission is not None and remote:
+            await session.commit()
+            measured = await self._admit_text(
+                binding, secret_ref, request, context_admission, total_token_limit
+            )
+        else:
+            # Include roles, names, tool IDs and schema, not just message content.
+            if remote:
+                await session.commit()
+                measurement = await self._count_remote(
+                    binding, secret_ref, principal, request.messages
+                )
+            else:
+                measurement = measure_generation_request(
+                    self.local_token_profiler(request.model_config_id), profile, request, fmt
+                )
+            if measurement.basis == "unknown" and not remote:
+                raise ModelPolicyDeniedError("Verified counting profile is required")
+            measured = measurement.input_tokens
+            if context_admission is not None:
+                if (
+                    measurement.basis != "validated_upper_bound"
+                    or measurement.profile_revision != profile.schema_version
+                ):
+                    raise ModelPolicyDeniedError("Verified model counter required")
+                context_admission.admit_native(measured, total_token_limit, 0)
+
         requested_output = settings.get("max_output_tokens")
-        if total_token_limit is not None:
-            if type(total_token_limit) is not int or total_token_limit <= measurement.input_tokens:
+        if context_admission is not None:
+            requested_output = requested_output or profile.context_limits.max_output_tokens
+        elif total_token_limit is not None:
+            if type(total_token_limit) is not int or total_token_limit <= measured:
                 raise ModelContextTooLargeError("Mandatory context exhausts the run token budget")
             requested_output = min(
                 requested_output or profile.context_limits.max_output_tokens,
-                total_token_limit - measurement.input_tokens,
+                total_token_limit - measured,
             )
-        envelope = calculate_admission_envelope(profile, measurement.input_tokens, requested_output)
-        if measurement.input_tokens > profile.calculate_allowance(
-            output_reserve=envelope.max_output_tokens
-        ):
+        envelope = calculate_admission_envelope(profile, measured, requested_output)
+        if measured > profile.calculate_allowance(output_reserve=envelope.max_output_tokens):
             raise ModelContextTooLargeError()
+        if context_admission is not None and envelope.max_output_tokens != requested_output:
+            raise ModelPolicyDeniedError("R1-C output reserve changed")
         request = request.model_copy(
             deep=True,
             update={
@@ -832,14 +909,31 @@ class ModelGateway:
         total_token_limit: int | None = None,
         lease: LeaseIdentity | None = None,
         context_check: Callable[[], Awaitable[None]] | None = None,
+        context_admission: ContextAdmissionPort | None = None,
     ) -> ModelGenerationResponse:
+        if context_admission is not None:
+            context_admission.validate_request(request, total_token_limit)
+            if (
+                request.model_config_id not in self._context_profiles
+                or lease is None
+                or context_check is None
+                or request.tenant_id != UUID(principal.tenant_id)
+                or request.workspace_id != UUID(principal.workspace_id)
+                or str(run_id) != lease.run_id
+                or str(job_id) != lease.job_id
+            ):
+                raise ModelUnavailableError("R1-C dispatch disabled")
+
         if lease is not None and self._response_store is None:
             raise ModelUnavailableError("Worker receipt storage is unavailable")
         try:
             async with asyncio.timeout(self._duration(request)) as deadline_guard:
                 # Remote token counting releases the same document text as
                 # generation, so it needs the source recheck before _prepare too.
-                if request.requested_provider == "gemini" and context_check is not None:
+                if (
+                    context_check is not None
+                    and request.model_config_id in self.remote_count_routes
+                ):
                     await context_check()
                 request, binding, envelope = await self._prepare(
                     session,
@@ -848,6 +942,7 @@ class ModelGateway:
                     run_id,
                     job_id,
                     total_token_limit=total_token_limit,
+                    context_admission=context_admission,
                     lease=lease,
                 )
                 if lease is not None:

@@ -35,12 +35,12 @@ Stop the relay or unset its opt-in flag to roll it back. Pending rows stay in Po
 ## Tests
 
 ```powershell
-.venv/Scripts/python.exe -m pytest apps/jobs-worker/tests/test_knowledge_publication_relay.py -q
-.venv/Scripts/python.exe -m pytest tests/integration/test_knowledge_publication_kafka_real.py -q
+.venv/Scripts/python.exe -m pytest apps/jobs-worker/tests/knowledge/indexing/test_publication_relay.py -q
+.venv/Scripts/python.exe -m pytest tests/integration/knowledge/indexing/test_publication_events.py -q
 ```
 
 The integration case uses separate PostgreSQL and Kafka containers to exercise rollback, scoping, invalid records, temporary broker outage and replay after ACK before SQL completion. With the existing E5 snapshot and Knowledge fixture assets provisioned, run the complete HTTP Publish-to-Kafka test:
 
 ```powershell
-.venv/Scripts/python.exe -m pytest tests/integration/test_knowledge_index_publish_real.py -k kafka_publication -q
+.venv/Scripts/python.exe -m pytest tests/integration/knowledge/indexing/test_index_publication.py -k kafka_publication -q
 ```

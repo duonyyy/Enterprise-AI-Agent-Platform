@@ -14,7 +14,7 @@ COPY assets /opt/text/assets
 COPY entry.py text_entry.py qualification-profile.json build_runtime.py bake_tokenizer.py ./
 RUN python -I bake_tokenizer.py
 RUN python -I -c "import sys,resource,json; sys.path.insert(0,'/opt/text'); from text_entry import FixedCounter; c=FixedCounter(); n=c.count('passage: benign',special_tokens=True); print(json.dumps({'fixed_counter_peak_rss_kib':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,'synthetic_tokens':n}))"
-RUN python -I build_runtime.py
+RUN python -I build_runtime.py --app-root /opt/text
 RUN chroot /runtime /usr/local/bin/python -I -c "import transformers, tokenizers, markdown_it, regex"
 RUN test -f /runtime/opt/text/entry.py && test -f /runtime/opt/text/qualification-profile.json
 

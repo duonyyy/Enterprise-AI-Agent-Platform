@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 import httpx
 import jsonschema
@@ -48,8 +49,12 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
         *,
         default_base_url: str | None = None,
         allow_local_endpoints: bool = False,
+        require_total: frozenset[UUID] = frozenset(),
+        completion_limit_routes: frozenset[UUID] = frozenset(),
     ) -> None:
         self._client = client
+        self._require_total = require_total
+        self._completion_limit_routes = completion_limit_routes
         self._default_base_url = default_base_url
         self._allow_local_endpoints = allow_local_endpoints
 
@@ -60,8 +65,9 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
         validate_egress_endpoint(url, allow_local=self._allow_local_endpoints)
         return url.rstrip("/")
 
+    @staticmethod
     def _build_payload(
-        self, request: ModelGenerationRequest, *, stream: bool = False
+        request: ModelGenerationRequest, *, stream: bool = False, completion_limit: bool = False
     ) -> dict[str, Any]:
         """Convert ModelGenerationRequest into canonical chat completion payload."""
         messages: list[dict[str, Any]] = []
@@ -129,7 +135,8 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
             if "top_p" in settings:
                 payload["top_p"] = settings["top_p"]
             if "max_output_tokens" in settings:
-                payload["max_tokens"] = settings["max_output_tokens"]
+                limit_field = "max_completion_tokens" if completion_limit else "max_tokens"
+                payload[limit_field] = settings["max_output_tokens"]
             if "frequency_penalty" in settings:
                 payload["frequency_penalty"] = settings["frequency_penalty"]
             if "presence_penalty" in settings:
@@ -166,7 +173,11 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
             if not base_url.endswith("/chat/completions")
             else base_url
         )
-        payload = self._build_payload(request, stream=False)
+        payload = self._build_payload(
+            request,
+            stream=False,
+            completion_limit=request.model_config_id in self._completion_limit_routes,
+        )
 
         headers: dict[str, str] = {
             "Content-Type": "application/json",
@@ -224,6 +235,17 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
             return self._normalize_response(request, data, response_headers=dict(response.headers))
         except (TypeError, ValueError, KeyError, AttributeError):
             raise ModelInvalidResponseError("Malformed provider response") from None
+
+    def _usage(self, request: ModelGenerationRequest, raw: dict[str, Any]) -> ModelUsage:
+        prompt = self._usage_count(raw.get("prompt_tokens"))
+        completion = self._usage_count(raw.get("completion_tokens"))
+        # Some compatibility layers report reasoning only in the total.
+        if request.model_config_id in self._require_total or "total_tokens" in raw:
+            total = self._usage_count(raw.get("total_tokens"))
+            if prompt is None or completion is None or total is None or total < prompt + completion:
+                raise ModelInvalidResponseError("Incomplete billable token usage")
+            completion = total - prompt
+        return ModelUsage(input_tokens=prompt, output_tokens=completion, usage_source="provider")
 
     def _normalize_response(
         self,
@@ -298,30 +320,7 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
         # Extract usage
         raw_usage = data.get("usage")
         if raw_usage and isinstance(raw_usage, dict):
-            input_tokens = raw_usage.get("prompt_tokens")
-            output_tokens = raw_usage.get("completion_tokens")
-            if request.requested_provider == "gemini":
-                # Gemini total_tokens includes thinking even when completion_tokens
-                # only describes visible output. Never settle visible tokens alone.
-                total_tokens = raw_usage.get("total_tokens")
-                if (
-                    type(input_tokens) is not int
-                    or type(output_tokens) is not int
-                    or type(total_tokens) is not int
-                    or min(input_tokens, output_tokens) < 0
-                    or total_tokens < input_tokens + output_tokens
-                ):
-                    raise ModelInvalidResponseError("Incomplete Gemini billable token usage")
-                output_tokens = total_tokens - input_tokens
-            usage = ModelUsage(
-                input_tokens=input_tokens
-                if type(input_tokens) is int and input_tokens >= 0
-                else None,
-                output_tokens=output_tokens
-                if type(output_tokens) is int and output_tokens >= 0
-                else None,
-                usage_source="provider",
-            )
+            usage = self._usage(request, raw_usage)
         else:
             usage = ModelUsage(input_tokens=None, output_tokens=None, usage_source="unknown")
 
@@ -411,7 +410,11 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
             if not base_url.endswith("/chat/completions")
             else base_url
         )
-        payload = self._build_payload(request, stream=True)
+        payload = self._build_payload(
+            request,
+            stream=True,
+            completion_limit=request.model_config_id in self._completion_limit_routes,
+        )
 
         headers: dict[str, str] = {
             "Content-Type": "application/json",
@@ -474,13 +477,7 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
                             # Might be usage-only final chunk in OpenAI stream_options
                             raw_usage = chunk.get("usage")
                             if raw_usage and isinstance(raw_usage, dict):
-                                pending_usage = ModelUsage(
-                                    input_tokens=self._usage_count(raw_usage.get("prompt_tokens")),
-                                    output_tokens=self._usage_count(
-                                        raw_usage.get("completion_tokens")
-                                    ),
-                                    usage_source="provider",
-                                )
+                                pending_usage = self._usage(request, raw_usage)
                             continue
 
                         choice = choices[0]
@@ -541,13 +538,7 @@ class HttpModelAdapter(GenerationPort, StreamingPort):
                                 raise ModelInvalidResponseError("Duplicate stream finish")
                             raw_usage = chunk.get("usage")
                             if raw_usage and isinstance(raw_usage, dict):
-                                pending_usage = ModelUsage(
-                                    input_tokens=self._usage_count(raw_usage.get("prompt_tokens")),
-                                    output_tokens=self._usage_count(
-                                        raw_usage.get("completion_tokens")
-                                    ),
-                                    usage_source="provider",
-                                )
+                                pending_usage = self._usage(request, raw_usage)
                             if finish_reason_raw not in (
                                 "stop",
                                 "length",

@@ -403,13 +403,13 @@ sequenceDiagram
 
 ```powershell
 # 1. Chạy bộ kiểm thử chuyên sâu về bảo mật xác thực (20 bài kiểm thử)
-uv run pytest tests/security/test_authentication_security.py -v -o pythonpath="."
+uv run pytest tests/security/identity/test_authentication_sessions.py -v -o pythonpath="."
 
 # 2. Chạy bộ kiểm thử API tầng Router của Control Plane (10 bài kiểm thử)
 uv run pytest apps/control-api/tests/ -v
 
 # 3. Kiểm tra tính tương thích hợp đồng OpenAPI 3.1 bằng JSON Schema Draft 2020-12
-uv run pytest tests/contract/test_openapi_compatibility.py -v
+uv run pytest tests/contract/platform/test_openapi_compatibility.py -v
 
 # 4. Kiểm tra tĩnh tính toàn vẹn của lược đồ CSDL DB-56 và migrations
 uv run python -B scripts/validate_database_schema.py

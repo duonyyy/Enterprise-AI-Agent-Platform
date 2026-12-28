@@ -22,15 +22,17 @@ TEXT_FRAMING_RESERVE = 256
 
 def count_tokens_url(endpoint: str, model: str) -> str:
     url = httpx.URL(endpoint)
-    if url.path.rstrip("/") != "/v1beta/openai" or not re.fullmatch(r"[a-zA-Z0-9.-]+", model):
+    if not url.path.rstrip("/").endswith("/openai") or not re.fullmatch(r"[a-zA-Z0-9.-]+", model):
         raise ModelPolicyDeniedError("Unsupported Gemini counting route")
-    return str(url.copy_with(path=f"/v1beta/models/{model}:countTokens"))
+    base = url.path.rstrip("/").removesuffix("/openai")
+    return str(url.copy_with(path=f"{base}/models/{model}:countTokens"))
 
 
 class GeminiTokenCounter:
-    def __init__(self, client: httpx.AsyncClient, *, synthetic_qualification: bool = False) -> None:
+    framing_reserve = TEXT_FRAMING_RESERVE
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
-        self._synthetic_qualification = synthetic_qualification
 
     async def count(
         self,
@@ -40,8 +42,23 @@ class GeminiTokenCounter:
         endpoint: str,
         auth_header: str,
     ) -> TokenMeasurement:
-        if not 1 <= len(messages) <= 2:
-            raise ModelPolicyDeniedError("Gemini counting supports one text turn only")
+        total = await self.count_native(
+            messages, model=model, endpoint=endpoint, auth_header=auth_header
+        )
+        return TokenMeasurement(
+            input_tokens=total + TEXT_FRAMING_RESERVE,
+            basis="unknown",
+            profile_revision="gemini-countTokens-text-v1",
+        )
+
+    async def count_native(
+        self,
+        messages: list[ModelMessage],
+        *,
+        model: str,
+        endpoint: str,
+        auth_header: str,
+    ) -> int:
         body = text_count_payload(messages, model)
         try:
             response = await self._client.post(
@@ -69,17 +86,13 @@ class GeminiTokenCounter:
             raise ModelInvalidResponseError("Invalid Gemini token count") from None
         if type(total) is not int or not 0 <= total <= 1_048_576:
             raise ModelInvalidResponseError("Invalid Gemini token count")
-        return TokenMeasurement(
-            input_tokens=total + TEXT_FRAMING_RESERVE,
-            basis="validated_upper_bound" if self._synthetic_qualification else "unknown",
-            profile_revision="gemini-countTokens-text-v1",
-        )
+        return total
 
 
 def text_count_payload(messages: list[ModelMessage], model: str) -> dict[str, object]:
     """Native text envelope corresponding to the supported chat completion turn."""
     if (
-        not 1 <= len(messages) <= 2
+        not messages
         or sum(len((message.content or "").encode("utf8")) for message in messages) > 131072
     ):
         raise ModelPolicyDeniedError("Gemini counting text envelope exceeds its limit")
@@ -91,18 +104,18 @@ def text_count_payload(messages: list[ModelMessage], model: str) -> dict[str, ob
             or message.tool_calls
             or message.tool_call_id
             or message.name
-            or message.role not in {"system", "user"}
+            or message.role not in {"system", "user", "assistant"}
         ):
             raise ModelPolicyDeniedError("Gemini counting requires plain text messages")
         part = {"parts": [{"text": message.content}]}
         if message.role == "system":
-            if "systemInstruction" in payload:
+            if "systemInstruction" in payload or contents:
                 raise ModelPolicyDeniedError("Duplicate Gemini system instruction")
             payload["systemInstruction"] = part
         else:
-            contents.append({"role": "user", **part})
-    if len(contents) != 1:
-        raise ModelPolicyDeniedError("Gemini counting requires one user message")
+            contents.append({"role": "model" if message.role == "assistant" else "user", **part})
+    if not contents:
+        raise ModelPolicyDeniedError("Gemini counting requires conversation content")
     # countTokens accepts a GenerateContentRequest to include system text.
     payload["contents"] = contents
     return {"generateContentRequest": payload}

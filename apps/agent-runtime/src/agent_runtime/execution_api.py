@@ -24,6 +24,10 @@ from platform_common.runtime_keys import ScopedRuntimeKeyResolver
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from agent_runtime.application.execution.context_adapter import (
+    TextContextAdapter,
+    TextContextRoutes,
+)
 from agent_runtime.application.execution.data_adapter import ExecutionDataAdapter
 from agent_runtime.application.execution.grant import (
     ExecutionGrant,
@@ -35,6 +39,7 @@ from agent_runtime.application.execution.graph_executor import (
     LangGraphRunExecutor,
 )
 from agent_runtime.application.execution.knowledge import RunKnowledge, knowledge_resources
+from agent_runtime.application.execution.knowledge_compaction import KnowledgeCompaction
 from agent_runtime.application.execution.result_finalizer import ResultFinalizer
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
 from agent_runtime.application.run_data_service import RunDataService
@@ -212,6 +217,8 @@ def create_langgraph_executor(
     model_session_factory: async_sessionmaker[AsyncSession] | None = None,
     settings: RuntimeSettings | None = None,
     knowledge: RunKnowledge | None = None,
+    context_adapter: TextContextAdapter | TextContextRoutes | None = None,
+    knowledge_compaction: KnowledgeCompaction | None = None,
 ) -> AsyncRunExecutor:
     """Factory creating the LangGraphRunExecutor for Step 07-B."""
     active_settings = settings or get_settings()
@@ -231,6 +238,8 @@ def create_langgraph_executor(
         model_session_factory=model_session_factory,
         settings=active_settings,
         knowledge=knowledge,
+        context_adapter=context_adapter,
+        knowledge_compaction=knowledge_compaction,
     )
 
 
@@ -242,8 +251,29 @@ class ReceiptWorkerExecutor:
         self._workspace = UUID(workspace_id)
         self._settings = settings
         validate_execution_configuration(settings)
+        version = settings.run_r1c_agent_version_id
+        model = settings.run_r1c_model_config_id
+        if (version is None) != (model is None):
+            raise ValueError("R1-C requires both AgentVersion and model configuration IDs")
+        if settings.environment not in {"development", "test"} and (
+            version or model or settings.run_r1c_tokenizer_dir
+        ):
+            raise ValueError("Offline text pins require development/test")
+        self._context_adapter = self._offline_adapter(
+            version, model, settings.run_r1c_tokenizer_dir
+        )
         # Provision an exact scope at composition; the resolver has no fallback.
         self._key = normalize_encryption_key(settings.run_execution_key)
+
+    @staticmethod
+    def _offline_adapter(
+        version: UUID | None, model: UUID | None, directory: str
+    ) -> TextContextAdapter | None:
+        return (
+            TextContextAdapter.offline(version, model, directory)
+            if version is not None and model is not None
+            else None
+        )
 
     async def execute(self, command: ExecutionCommand) -> ExecutionDisposition:
         lease = command.lease_identity
@@ -286,7 +316,19 @@ class ReceiptWorkerExecutor:
                     ),
                     model_gateway=gateway,
                     model_session_factory=get_session_factory(),
+                    context_adapter=TextContextRoutes(
+                        gateway.r1c_profiles, gateway.remote_count_routes, gateway.counter_evidence
+                    )
+                    if settings.run_context_enabled
+                    and gateway.r1c_profiles
+                    and self._context_adapter is None
+                    else self._context_adapter,
                     knowledge=knowledge,
+                    knowledge_compaction=(
+                        KnowledgeCompaction(knowledge, gateway, objects, settings)
+                        if knowledge is not None
+                        else None
+                    ),
                     data_adapter=ExecutionDataAdapter(
                         RunDataService(object_store=objects, bucket=settings.s3_bucket),
                         scoped_session,

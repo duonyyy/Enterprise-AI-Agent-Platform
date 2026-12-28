@@ -55,7 +55,7 @@ class RetrievalRepository(PublicationRepository):
         base: UUID,
         binding: AgentBinding | None,
     ) -> None:
-        await self.repository.base(session, actor, role, base, "read")
+        await self.repository.base(session, actor, role, base, "read", read_lock=True)
         if binding is not None:
             allowed = await session.scalar(
                 text("""

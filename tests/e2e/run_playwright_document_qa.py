@@ -52,14 +52,21 @@ def main():
             "display", "grid"
         )
         with page.expect_response(lambda response: "/source?chunk_id=" in response.url) as opened:
-            page.get_by_role("button", name="Mở nguồn 1", exact=True).click()
+            source_button = page.get_by_role("button", name="Mở nguồn 1", exact=True)
+            source_button.focus()
+            source_button.press("Enter")
         assert opened.value.json()["source"]["document_version_id"] == config["version"]
         expect(page.get_by_role("dialog")).to_be_visible()
         expect(
             page.get_by_role("dialog").get_by_text("Quy định nghỉ phép", exact=False)
         ).to_be_visible()
         page.screenshot(path=evidence / "qa-source-desktop.png")
-        page.get_by_role("button", name="Đóng", exact=True).click()
+        for _ in range(8):
+            page.keyboard.press("Tab")
+            assert page.evaluate("!!document.activeElement?.closest('[role=dialog]')")
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(source_button).to_be_focused()
         page.reload()
         expect(page.get_by_role("button", name="Mở nguồn 1", exact=True)).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
@@ -109,6 +116,14 @@ def main():
         page.get_by_role("button", name="Mở nguồn 1", exact=True).click()
         expect(page.get_by_text(answer_text, exact=True)).to_have_count(0)
         expect(page.get_by_text("Chưa xác minh được nguồn.", exact=False)).to_be_visible()
+        page.unroute("**/knowledge/document-versions/*/source?chunk_id=*")
+        page.goto(run_url)
+        expect(page.get_by_text(answer_text, exact=True)).to_be_visible()
+        print(json.dumps({"phase": "source_revoke"}), flush=True)
+        assert json.loads(sys.stdin.readline())["ready"] is True
+        # No focus, reload or click: post-terminal reauthorization must catch real source deletion.
+        expect(page.get_by_text(answer_text, exact=True)).to_have_count(0, timeout=30_000)
+        expect(page.get_by_text("Kết quả không còn được phép xem", exact=False)).to_be_visible()
         browser.close()
     print(
         json.dumps(
@@ -119,6 +134,8 @@ def main():
                 "mobile": True,
                 "workspace_late_response": True,
                 "source_outage_ui_fixture": True,
+                "source_deleted_terminal_periodic_clear": True,
+                "keyboard_dialog_focus_trap_escape_return": True,
             }
         )
     )

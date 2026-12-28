@@ -99,7 +99,7 @@ AgentSpec (JSON) ──► Schema Validator ──► Dependency Resolver ──
 ### Các lệnh kiểm thử thực tế đã xác minh
 ```powershell
 # Chạy bài test hợp đồng xác thực roundtrip của JSON schema AgentSpec
-python -m pytest tests/contract/test_agent_spec_roundtrip.py -v
+python -m pytest tests/contract/agents/test_spec_validation.py -v
 ```
 *Bằng chứng thực tế*: **1 passed in 0.08s** (Kiểm tra trực tiếp JSON schema; bản thân module compiler chưa có unit test).
 

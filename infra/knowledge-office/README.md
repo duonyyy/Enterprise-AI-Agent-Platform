@@ -20,6 +20,10 @@ and source hashes, actual runtime identities, SBOM/notices and qualification
 results must be recorded before provisioning a new trusted profile. Candidate
 tags or constructors do not prove qualification. Existing jobs cannot be repinned.
 
+`build_runtime.py` comes from `infra/parser-runtime/build_runtime.py` through Text
+context preparation. Edit the shared source and rerun preparation before building;
+do not edit the generated copy.
+
 Trusted composition injects OfficeProcessingConsumer into
 JobWorker.from_environment(office_processing=...) only with
 KNOWLEDGE_OFFICE_PROCESSING_ENABLED=true. The API separately accepts a trusted

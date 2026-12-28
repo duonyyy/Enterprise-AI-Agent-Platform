@@ -1,0 +1,85 @@
+{
+  "routes": [
+    {
+      "model_config_id": "00000000-0000-4000-8000-000000000001",
+      "adapter": "openai-chat",
+      "endpoint_url": "https://api.openai.com/v1",
+      "utf8_bound_verified": false,
+      "output_parameter": "max_completion_tokens",
+      "billing_policy": "total_tokens",
+      "profile": {
+        "provider": "openai",
+        "modelId": "replace-openai-model",
+        "capabilities": {
+          "supportsTools": true,
+          "supportsStream": false,
+          "supportsEmbeddings": false,
+          "supportsJsonSchema": true
+        },
+        "contextLimits": {
+          "contextWindow": 32768,
+          "maxOutputTokens": 4096
+        },
+        "pricing": {
+          "pricingVersion": "replace-with-reviewed-rates",
+          "costPerPromptTokenUsd": "0.00001",
+          "costPerCompletionTokenUsd": "0.00003"
+        }
+      }
+    },
+    {
+      "model_config_id": "00000000-0000-4000-8000-000000000002",
+      "adapter": "openai-chat",
+      "endpoint_url": "https://inference.example.org/v1",
+      "utf8_bound_verified": false,
+      "output_parameter": "max_tokens",
+      "billing_policy": "total_tokens",
+      "profile": {
+        "provider": "openai-compatible",
+        "modelId": "replace-served-model",
+        "capabilities": {
+          "supportsTools": true,
+          "supportsStream": false,
+          "supportsEmbeddings": false,
+          "supportsJsonSchema": true
+        },
+        "contextLimits": {
+          "contextWindow": 32768,
+          "maxOutputTokens": 4096
+        },
+        "pricing": {
+          "pricingVersion": "replace-with-reviewed-rates",
+          "costPerPromptTokenUsd": "0.00001",
+          "costPerCompletionTokenUsd": "0.00003"
+        }
+      }
+    },
+    {
+      "model_config_id": "00000000-0000-4000-8000-000000000003",
+      "adapter": "openai-chat",
+      "endpoint_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "utf8_bound_verified": false,
+      "output_parameter": "max_tokens",
+      "billing_policy": "total_tokens",
+      "profile": {
+        "provider": "gemini",
+        "modelId": "replace-gemini-model",
+        "capabilities": {
+          "supportsTools": true,
+          "supportsStream": false,
+          "supportsEmbeddings": false,
+          "supportsJsonSchema": true
+        },
+        "contextLimits": {
+          "contextWindow": 32768,
+          "maxOutputTokens": 4096
+        },
+        "pricing": {
+          "pricingVersion": "replace-with-reviewed-rates",
+          "costPerPromptTokenUsd": "0.00001",
+          "costPerCompletionTokenUsd": "0.00003"
+        }
+      }
+    }
+  ]
+}

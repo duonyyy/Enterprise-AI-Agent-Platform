@@ -26,6 +26,7 @@
 11. **Evidence:** Every PR reports actual tests as `PASS` / `FAIL` / `NOT_RUN` / `BLOCKED` with commands and output. A document or mock is not production evidence.
 12. **Human authority:** Do not deploy production, perform destructive migration, rotate secrets, grant access, approve business actions or execute unreviewed code without explicit authorized approval.
 13. **Frontend Modernization & shadcn/ui Approved (TS-009):** The frontend (`apps/studio-web`, `packages/ui`) is explicitly authorized and mandated to use **Tailwind CSS, shadcn/ui, and Radix UI primitives**. The legacy constraint restricting development to hand-rolled `@enterprise/ui` without external UI libraries is revoked. Agents implementing or updating UI components may configure Tailwind CSS, install required Radix primitives/utilities, and use shadcn/ui patterns while maintaining the "Mineral & Copper" design tokens.
+14. **Reuse before custom implementation:** Before writing new functionality, survey existing helpers and dependencies, then assess suitable libraries against the task's contracts, transport, security and resource limits. Reuse a suitable helper or library with minimal adapters. Write a custom replacement only after verifying that the relevant options cannot meet those requirements; document the options checked, their specific limitations and why custom code is necessary in the implementation report. Preference for self-contained code or avoiding dependency setup is not sufficient justification.
 
 ## 3. Required workflow per PR
 

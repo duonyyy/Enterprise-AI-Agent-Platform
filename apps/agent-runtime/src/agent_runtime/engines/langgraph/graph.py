@@ -25,6 +25,7 @@ from agent_runtime.engines.langgraph.state import (
     build_model_request_id,
 )
 from agent_runtime.llm.errors import ModelContextTooLargeError, ModelOutcomeUnknownError
+from agent_runtime.persistence.execution_repository import LostLeaseError
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,10 @@ def create_generate_answer_node(
 
         try:
             call_res = await model_caller(state, request_id)
+        except LostLeaseError:
+            # The executor owns this disposition; a stale worker cannot turn it
+            # into a terminal model error or finalize the run.
+            raise
         except ModelOutcomeUnknownError:
             return {
                 "status": "failed",

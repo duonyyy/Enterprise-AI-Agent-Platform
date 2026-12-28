@@ -16,4 +16,4 @@
 
 Graph fixed_plan hiện từ chối knowledge references tại [engines/langgraph/context.py](../engines/langgraph/context.py). Việc nối retrieval vào hội thoại có nguồn cần triển khai và kiểm chứng riêng.
 
-Contract checks nằm ở `tests/contract/test_e5_retrieval.py` và `test_ingestion_quarantine.py`. E5/Qdrant thật dùng `tests/integration/test_e5_embedding.py`, yêu cầu `E5_MODEL_SNAPSHOT` và cấu hình test thích hợp. Thiếu snapshot hoặc test bị skip phải ghi NOT_RUN; không coi kết quả contract là nghiệm thu model thật. Hướng dẫn tổng thể ở [README runtime](../README.md).
+Contract checks nằm ở `tests/contract/knowledge/test_e5_retrieval.py` và `test_ingestion_quarantine.py`. E5/Qdrant thật dùng `tests/integration/knowledge/indexing/test_e5_embedding.py`, yêu cầu `E5_MODEL_SNAPSHOT` và cấu hình test thích hợp. Thiếu snapshot hoặc test bị skip phải ghi NOT_RUN; không coi kết quả contract là nghiệm thu model thật. Hướng dẫn tổng thể ở [README runtime](../README.md).

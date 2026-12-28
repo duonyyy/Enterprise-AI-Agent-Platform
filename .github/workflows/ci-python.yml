@@ -105,7 +105,7 @@ jobs:
           uv run python -B -m compileall -q apps libs tests scripts
 
       - name: Lint CI selection code
-        run: uv run ruff check scripts/select_ci_tests.py tests/contract/test_ci_test_selection.py
+        run: uv run ruff check scripts/select_ci_tests.py tests/contract/platform/test_ci_test_selection.py
 
       - name: Validate static database definitions (not live RLS proof)
         run: |

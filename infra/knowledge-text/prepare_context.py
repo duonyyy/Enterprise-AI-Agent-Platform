@@ -35,6 +35,7 @@ def main() -> None:
             raise ValueError("tokenizer_asset_mismatch")
         verified[name] = data
     target = Path(__file__).resolve().parent
+    shutil.copy2(ROOT / "infra/parser-runtime/build_runtime.py", target / "build_runtime.py")
     assets = target / "assets" / EMBEDDING_REVISION
     assets.mkdir(parents=True, exist_ok=True)
     for name, data in verified.items():
