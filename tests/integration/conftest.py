@@ -16,6 +16,9 @@ if str(SCRIPTS_DIR) not in sys.path:
 from run_migrations import run_migrations
 from test_postgres_fixture import database_url, postgres_fixture_cluster, temporary_database
 
+from tests.fixtures.e5_tokenizer import counter as counter  # noqa: PLC0414 -- pytest fixture export
+from tests.fixtures.e5_tokenizer import tokenizer_assets as tokenizer_assets  # noqa: PLC0414 -- pytest fixture export
+
 
 @pytest.fixture(scope="session")
 def postgres_cluster() -> Generator[dict[str, Any], None, None]:

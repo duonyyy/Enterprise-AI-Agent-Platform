@@ -18,7 +18,11 @@ from agent_contracts.document_qa import (
 from agent_contracts.manifest import canonicalize_json
 from platform_common.ingest_authority import SessionBinding
 from platform_common.ingest_sessions import RedisIngestSessionAuthority
-from platform_common.knowledge_read import KnowledgeReadError, KnowledgeReadPort
+from platform_common.knowledge_read import (
+    KnowledgeCompactionSource,
+    KnowledgeReadError,
+    KnowledgeReadPort,
+)
 from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -74,6 +78,28 @@ async def knowledge_resources(
 class RunKnowledge:
     def __init__(self, reader: KnowledgeReadPort, settings: RuntimeSettings) -> None:
         self.reader, self.settings = reader, settings
+
+    async def compaction_sources(
+        self,
+        state: AgentRunState,
+        principal: RuntimePrincipal,
+    ) -> list[KnowledgeCompactionSource]:
+        context = KnowledgeContext.model_validate(state.get("knowledge_context"))
+        proofs = []
+        for item in context.items:
+            proof = await self.reader.compaction_source(
+                tenant=UUID(principal.tenant_id),
+                workspace=UUID(principal.workspace_id),
+                user=UUID(principal.user_id),
+                parent=await self._parent(principal),
+                source=item.source,
+                version=UUID(state["agent_version_id"]),
+                environment=context.environment,
+            )
+            if proof.item != item:
+                raise KnowledgeReadError(False)
+            proofs.append(proof)
+        return proofs
 
     async def _parent(self, principal: RuntimePrincipal) -> SessionBinding:
         if principal.session_id is None:
@@ -142,7 +168,7 @@ class RunKnowledge:
                         continue
                     proposal = [*selected, batch[ordinal]]
                     rendered = render_evidence(proposal)
-                    if state["requested_provider"] == "gemini":
+                    if UUID(state["model_config_id"]) in gateway.remote_count_routes:
                         await self.recheck(
                             principal,
                             KnowledgeContext(environment=request.environment, items=proposal),

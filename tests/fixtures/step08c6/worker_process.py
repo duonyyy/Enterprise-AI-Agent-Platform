@@ -24,7 +24,7 @@ from platform_common.runtime_keys import ScopedRuntimeKeyResolver
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from tests.integration.test_step08c6_pdf_ocr import sandbox as create_sandbox
+from tests.integration.knowledge.processing.ocr.test_pdf_renderer import sandbox as create_sandbox
 
 ROOT = Path(__file__).resolve().parents[3]
 

@@ -100,7 +100,7 @@ queued ──► running ──► [Công cụ yêu cầu phê duyệt] ──�
 ```
 Không tìm thấy bài test nào cho package execution/.
 ```
-*(Bài test tạo run tại API liên quan: `apps/agent-runtime/tests/test_health.py` và `tests/e2e/test_agent_publish_and_run.py`).*
+*(Kiểm thử tạo run tại `apps/agent-runtime/tests/execution/test_run_admission_service.py` và `tests/integration/runtime/execution/test_admission.py`).*
 
 ---
 

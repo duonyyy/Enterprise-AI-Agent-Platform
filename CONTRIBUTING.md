@@ -17,10 +17,15 @@ pnpm install --frozen-lockfile
 
 ```powershell
 uv run python -B -m compileall -q apps libs tests
-uv run pytest tests/contract/ apps/control-api/tests apps/jobs-worker/tests -v
+uv run python scripts/run_quick_tests.py
 uv run python -B scripts/validate_database_schema.py
 pnpm --filter studio-web build
 ```
+
+Trên PowerShell, nếu đã có môi trường `.venv`, chạy
+`.\.venv\Scripts\python.exe scripts/run_quick_tests.py`. Runner dùng cấu hình
+test riêng cho Model Gateway và tắt các cờ model live. Có thể thêm `-k ten_test`
+để kiểm tra một nhóm hẹp.
 
 5. Trên Windows, chạy `./scripts/local-start.ps1` sau khi Docker Desktop hoạt động. Script tạo bootstrap từ canonical migrations và chạy upgrade trước các ứng dụng. Worker là profile riêng; chỉ bật khi có `WORKER_TENANT_ID` và `WORKER_WORKSPACE_ID` hợp lệ.
 
@@ -39,6 +44,17 @@ và tiếp nhận lịch sử được review; không tự đánh dấu đã app
 hoặc xóa volume. Không dùng app role để chạy migrations.
 
 Integration tests dùng Docker fixtures riêng, không dùng DSN của ứng dụng.
+Chọn test theo nghiệp vụ, ví dụ `tests/contract/model_gateway/`,
+`tests/integration/runtime/checkpoints/` hoặc
+`tests/integration/knowledge/processing/pdf/`. Các bộ trong `apps/*/tests/`
+cũng được chia theo nghiệp vụ của từng ứng dụng. Integration cho phục hồi sau
+sự cố nằm cùng nghiệp vụ, ví dụ `tests/integration/runtime/recovery/`.
+
+Khi thêm integration test, đăng ký đường dẫn tương đối với `tests/integration/`
+trong `scripts/select_ci_tests.py`, gồm cả thư mục con. Các runner nghiệm thu
+thủ công nằm trong `scripts/acceptance/`. Browser driver được integration test
+gọi bằng subprocess vẫn nằm trong `tests/e2e/`.
+
 Trước `uv run pytest tests/integration/`, build image MinIO từ source được ghim:
 
 ```sh
@@ -80,9 +96,42 @@ Khởi động lại giữ nguyên dữ liệu và số tiền đã dùng, khôn
 
 Đợt local đã duyệt tổng ngân sách ứng dụng 0,10 USD, tối đa 2.048 token đầu ra
 mỗi câu hỏi, không tự retry generation. Đây là giới hạn theo token/biểu giá,
-không phải khóa hóa đơn Google chính xác. `MODEL_GATEWAY_GEMINI_LOCAL_ENABLED`
-chỉ có hiệu lực trong `development`; production vẫn bị từ chối. Agent Gemini
-local hiện trả lời một lượt, chưa gắn Knowledge. Không commit thư mục `artifacts`.
+không phải khóa hóa đơn Google chính xác. Script local dùng policy
+`gemini_count_tokens_estimate` trong development. Khi dùng lại file cũ, thêm
+`"token_policy": "gemini_count_tokens_estimate"` cho route thử nghiệm text.
+
+## Cấu hình Model Gateway
+
+Bắt đầu với [file mẫu](examples/model-gateway.routes.json). Các route mẫu
+đang tắt, giá và giới hạn chỉ minh họa. Thay UUID, provider và modelId theo
+`catalog.model_configs` đang active, dùng đúng snapshot của Agent đã publish.
+Đặt endpoint gốc của Chat Completions, capabilities, giới hạn và giá USD/token
+đã kiểm tra trong `profile`. Đặt `MODEL_GATEWAY_CONFIG_PATH` cho tiến trình host.
+Overlay Docker dùng `MODEL_GATEWAY_CONFIG_FILE` và `MODEL_GATEWAY_SECRETS_FILE`.
+Cấp biến môi trường scoped theo mẫu trong `.env.example` cho tiến trình thực thi.
+Hậu tố là `secret_ref` trong catalog, viết hoa và thay dấu gạch ngang bằng gạch dưới.
+Không đặt API key vào JSON. Worker cần cùng cấu hình khi chạy ở tiến trình riêng.
+
+- `utf8_bound` cần `utf8_bound_verified: true` sau khi kiểm chứng giới hạn byte,
+  template và framing cho mọi capability bật. Cờ cũ vẫn chọn policy này.
+- `tokenizer_bound` dùng extra Python `r1c` và object `tokenizer` gồm `path`
+  tới tokenizer.json, `sha256`, `framing_tokens` và `bound_verified: true`.
+  Chỉ xác nhận khi đã kiểm chứng cận trên của envelope chuẩn, kể cả tool và
+  schema, so với template thực. Hash chỉ kiểm tra file. Đổi counter cần UUID mới.
+- `gemini_count_tokens_estimate` dùng cùng host và khóa cho endpoint native
+  cạnh đường dẫn kết thúc bằng /openai. Chỉ dùng text trong development/test.
+  Không dùng ước lượng này để nén Knowledge hay giữ ngân sách production.
+- `billing_policy` mặc định là `total_tokens`, tính cả reasoning. Chỉ chọn
+  `completion_tokens` nếu provider đã xác nhận trường này bao gồm toàn bộ
+  output tính phí. Khi có total, gateway luôn kiểm tra và dùng total trừ prompt.
+  `output_parameter` chọn `max_tokens` hoặc `max_completion_tokens`.
+- `RUN_CONTEXT_ENABLED` mặc định bật cho text. `RUN_KNOWLEDGE_COMPACTION_ENABLED`
+  mặc định tắt. Khi bật R2 cần Knowledge, storage và khóa scoped riêng
+  `MODEL_GATEWAY_SECRET_AGENT_RUNTIME_<TENANT>_<WORKSPACE>_RUNTIME_COMPACTION_V1`.
+  Khi tắt kích hoạt mới vẫn giữ route và khóa để đọc artifact cũ.
+- vLLM, Ollama và LiteLLM dùng adapter `openai-chat`. Production yêu cầu HTTPS
+  qua địa chỉ public được phép. Loopback chỉ dùng khi bật
+  `MODEL_GATEWAY_ALLOW_LOCAL_ENDPOINTS` trong development/test.
 
 ## CI cho PR và nghiệm thu đầy đủ
 
@@ -163,7 +212,7 @@ vào workflow kiểm thử để ép các ca này chạy.
 Kiểm tra bộ chọn test trước khi sửa mapping:
 
 ```powershell
-uv run --all-packages --extra text-processing pytest tests/contract/test_ci_test_selection.py -q
+uv run --all-packages --extra text-processing pytest tests/contract/platform/test_ci_test_selection.py -q
 ```
 
 ## Knowledge index và Publish (08-D)
@@ -227,7 +276,7 @@ executable phù hợp; không đưa daemon credentials vào parser sandbox.
 
 `JobWorker.from_environment(index_processing=...)` vẫn hỗ trợ host injection có
 chủ đích; main mặc định đã dùng composition thật. Fixture mẫu nằm ở
-`tests/integration/test_knowledge_index_publish_real.py`, có ca chạy subprocess
+`tests/integration/knowledge/indexing/test_index_publication.py`, có ca chạy subprocess
 bằng chính entrypoint trên, không dùng factory thay thế.
 
 Các endpoint mới dưới `/v1/workspaces/{workspace_id}/knowledge`:
@@ -340,7 +389,7 @@ For explicitly authorized synthetic acceptance, put `MODEL_LIVE_PROVIDER=gemini`
 `MODEL_LIVE_MODEL=gemini-3.5-flash-lite`, `MODEL_LIVE_BASE_URL` set to Google's
 endpoint, and `MODEL_LIVE_API_KEY` in the ignored root `.env`. Set
 `MODEL_LIVE_MAX_CALLS=1` and an approved positive `MODEL_LIVE_MAX_USD<=0.10`.
-`python scripts/run_step09a_live.py` performs a local check only. After explicit
+`python scripts/acceptance/document_qa_live.py` performs a local check only. After explicit
 spending/data authority, `--execute` starts owned fixtures and maps the key only
 into the new worker's scoped secret. It never uses the application database or
 changes serving flags. The relay permits counting separately, forwards at most

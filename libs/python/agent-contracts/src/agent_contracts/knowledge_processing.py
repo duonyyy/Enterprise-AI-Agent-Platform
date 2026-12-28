@@ -10,12 +10,12 @@ import json
 import math
 from datetime import datetime, timedelta
 from functools import lru_cache
-from importlib.resources import files
-from pathlib import Path
 from typing import cast
 
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from pydantic import JsonValue
+
+from agent_contracts._schema_resources import read_schema
 
 _FORMATS = FormatChecker()
 
@@ -36,14 +36,10 @@ class ProcessingContractError(ValueError):
 
 @lru_cache(maxsize=1)
 def processing_schema() -> dict[str, JsonValue]:
-    content = files("agent_contracts").joinpath("schemas/knowledge-processing.v1.schema.json")
-    if content.is_file():
-        return cast(dict[str, JsonValue], json.loads(content.read_text(encoding="utf-8")))
-    for parent in Path(__file__).resolve().parents:
-        canonical = parent / "contracts/jsonschema/knowledge-processing.v1.schema.json"
-        if canonical.is_file():
-            return cast(dict[str, JsonValue], json.loads(canonical.read_text(encoding="utf-8")))
-    raise FileNotFoundError("Knowledge processing canonical schema missing")
+    return read_schema(
+        "knowledge-processing.v1.schema.json",
+        missing_message="Knowledge processing canonical schema missing",
+    )
 
 
 def validate_processing(name: str, value: JsonValue) -> None:

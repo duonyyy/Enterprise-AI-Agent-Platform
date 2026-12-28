@@ -8,6 +8,7 @@ import time
 from typing import cast
 from uuid import UUID
 
+from agent_contracts.knowledge_compaction import KnowledgeCompactionAnnotations
 from agent_contracts.knowledge_indexing import IndexArtifact, Publication
 from agent_contracts.knowledge_processing import parse_processing
 from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError, Payload
@@ -185,7 +186,13 @@ class PublicationService(SourceReader):
             else None,
         }
 
-    async def publish(self, actor: Actor, version: UUID, expected: int) -> Publication:
+    async def publish(
+        self,
+        actor: Actor,
+        version: UUID,
+        expected: int,
+        annotations: KnowledgeCompactionAnnotations | None = None,
+    ) -> Publication:
         if actor.session is None:
             raise KnowledgeError("unauthenticated", 401)
         await self.sessions.verify(actor.session)
@@ -195,6 +202,8 @@ class PublicationService(SourceReader):
         artifact = await self._artifact(snapshot)
         await self.verifier.verify(artifact, snapshot.chunks)
         evidence = await self.sessions.verify(actor.session)
+        if annotations is not None:
+            return await self.repository.publish(snapshot, expected, evidence, annotations)
         return await self.repository.publish(snapshot, expected, evidence)
 
     async def restore(self, actor: Actor, document: UUID, expected: int) -> Payload:

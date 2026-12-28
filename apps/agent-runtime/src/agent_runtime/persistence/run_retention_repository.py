@@ -51,8 +51,9 @@ class RunRetentionRepository:
                 EXISTS(SELECT 1 FROM runtime.jobs j WHERE j.tenant_id=r.tenant_id
                     AND j.workspace_id=r.workspace_id AND (j.run_id=r.id OR j.payload_ref=r.input_ref)
                     AND j.status IN ('queued','leased')) AS active_job,
-                EXISTS(SELECT 1 FROM runtime.checkpoint_refs cp WHERE cp.tenant_id=r.tenant_id
-                    AND cp.workspace_id=r.workspace_id AND cp.run_id=r.id) AS checkpoint_reference
+                (r.active_checkpoint_id IS NOT NULL OR EXISTS(
+                    SELECT 1 FROM runtime.checkpoint_refs cp WHERE cp.tenant_id=r.tenant_id
+                    AND cp.workspace_id=r.workspace_id AND cp.run_id=r.id)) AS checkpoint_reference
             FROM runtime.runs r LEFT JOIN runtime.conversations c
               ON c.tenant_id=r.tenant_id AND c.workspace_id=r.workspace_id AND c.id=r.conversation_id
             WHERE r.tenant_id=:tenant AND r.workspace_id=:workspace

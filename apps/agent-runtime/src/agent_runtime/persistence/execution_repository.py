@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Final, cast
 from uuid import UUID
 
+from platform_common.e5_identity import EMBEDDING_MODEL
 from platform_common.event_bus import PostgresOutboxEventBus
 from platform_common.execution import LeaseIdentity
 from sqlalchemy import CursorResult, RowMapping, text
@@ -1090,12 +1091,25 @@ class ExecutionRepository:
                         text("""
                 SELECT r.id,r.status,a.id AS attempt_id,a.dispatch_token,a.response_ref,
                        EXISTS(SELECT 1 FROM ops.model_usage u WHERE u.tenant_id=r.tenant_id
-                         AND u.workspace_id=r.workspace_id AND u.reservation_id=r.id AND u.attempt_id=a.id) AS usage
+                         AND u.workspace_id=r.workspace_id AND u.reservation_id=r.id AND u.attempt_id=a.id) AS usage,
+                       (r.query_base_id IS NOT NULL AND r.job_id=:job AND r.caller_kind='user'
+                         AND r.reserved_cost_usd=0 AND a.status='settled'
+                         AND r.pricing_snapshot->>'cost_per_prompt_token_usd'='0'
+                         AND r.pricing_snapshot->>'cost_per_completion_token_usd'='0'
+                         AND EXISTS (
+                           SELECT 1 FROM ops.model_usage u JOIN catalog.model_configs m ON
+                             (m.tenant_id,m.workspace_id,m.id)=(r.tenant_id,r.workspace_id,r.model_config_id)
+                           WHERE u.tenant_id=r.tenant_id AND u.workspace_id=r.workspace_id
+                             AND u.reservation_id=r.id AND u.attempt_id=a.id
+                             AND u.provider='local' AND u.model_id=:embedding_model
+                             AND u.cost_usd=0 AND u.output_tokens=0 AND u.usage_source='estimated'
+                             AND m.provider='local' AND m.provider_model_id=:embedding_model
+                         )) AS settled_local_query
                 FROM ops.model_reservations r JOIN ops.model_attempts a ON
                   (a.tenant_id,a.workspace_id,a.reservation_id)=(r.tenant_id,r.workspace_id,r.id)
                 WHERE r.tenant_id=:tenant AND r.workspace_id=:workspace AND r.run_id=:run
             """),
-                        current,
+                        {**current, "embedding_model": EMBEDDING_MODEL},
                     )
                 )
                 .mappings()
@@ -1103,7 +1117,13 @@ class ExecutionRepository:
             )
             ambiguous = any(
                 a["status"] in {"dispatched", "unknown"}
-                or (a["status"] == "settled" and (not a["response_ref"] or not a["usage"]))
+                # DEC-09A's settled, scoped zero-tariff E5 query has usage but
+                # no generation response receipt. All ambiguous queries and
+                # every generation keep the original receipt requirement.
+                or (
+                    a["status"] == "settled"
+                    and (not a["usage"] or (not a["response_ref"] and not a["settled_local_query"]))
+                )
                 for a in attempts
             )
             if not terminal and ambiguous:

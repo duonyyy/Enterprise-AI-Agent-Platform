@@ -20,8 +20,17 @@ from platform_common.execution import (
 from platform_common.knowledge_read import KnowledgeReadError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agent_runtime.application.execution.context_adapter import (
+    GRAPH_REVISION,
+    TextContextAdapter,
+    TextContextRoutes,
+)
 from agent_runtime.application.execution.data_adapter import ExecutionDataAdapter
 from agent_runtime.application.execution.knowledge import RunKnowledge, render_evidence
+from agent_runtime.application.execution.knowledge_compaction import (
+    CompactedKnowledge,
+    KnowledgeCompaction,
+)
 from agent_runtime.application.execution.model_adapter import bind_model_gateway
 from agent_runtime.application.execution.result_finalizer import ResultFinalizer
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
@@ -39,6 +48,7 @@ from agent_runtime.persistence.checkpoint_saver import (
     PostgresCheckpointSaver,
     build_thread_id,
 )
+from agent_runtime.persistence.compaction_attempts import COMPACTION_CHANNEL, read_state
 from agent_runtime.persistence.execution_repository import LostLeaseError
 from agent_runtime.settings import RuntimeSettings, get_settings
 
@@ -46,6 +56,19 @@ logger = logging.getLogger(__name__)
 ResultT = TypeVar("ResultT")
 ExecutionInputLoader = Callable[[ExecutionCommand], Awaitable[AgentRunState]]
 ExecutionFinalizer = Callable[[ExecutionCommand, AgentRunState], Awaitable[ExecutionDisposition]]
+_TRUSTED_FIELDS = (
+    "tenant_id",
+    "workspace_id",
+    "run_id",
+    "job_id",
+    "agent_version_id",
+    "inputs",
+    "spec",
+    "model_config_id",
+    "requested_provider",
+    "requested_model",
+    "settings",
+)
 
 
 class LangGraphRunExecutor(AsyncRunExecutor):
@@ -66,6 +89,8 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         model_session_factory: async_sessionmaker[AsyncSession] | None = None,
         settings: RuntimeSettings | None = None,
         knowledge: RunKnowledge | None = None,
+        context_adapter: TextContextAdapter | TextContextRoutes | None = None,
+        knowledge_compaction: KnowledgeCompaction | None = None,
     ) -> None:
         self._state_owner = state_owner
         self._checkpointer = checkpointer
@@ -79,6 +104,8 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         self._model_session_factory = model_session_factory
         self._settings = settings or get_settings()
         self._knowledge = knowledge
+        self._context_adapter = context_adapter
+        self._knowledge_compaction = knowledge_compaction
 
     async def _supervised(
         self,
@@ -227,7 +254,9 @@ class LangGraphRunExecutor(AsyncRunExecutor):
 
         lease = command.lease_identity
         if (
-            self._data_adapter is not None or self._model_gateway is not None
+            self._data_adapter is not None
+            or self._model_gateway is not None
+            or self._context_adapter is not None
         ) and principal is None:
             return ExecutionDisposition(
                 disposition=ExecutionDispositionType.DENIED,
@@ -254,8 +283,34 @@ class LangGraphRunExecutor(AsyncRunExecutor):
 
             active_saver.require_current_authority(current_authority)
         stager = self._result_stager
+        compacted: CompactedKnowledge | None = None
+        compaction = self._knowledge_compaction
+
+        def bind_context(state: AgentRunState) -> AgentRunState:
+            if self._context_adapter is not None:
+                return self._context_adapter.bind(state)
+            if "context_binding" in state or state.get("graph_revision") == GRAPH_REVISION:
+                raise ExecutionCapabilityError(
+                    "checkpoint_incompatible", "Text context adapter unavailable"
+                )
+            return state
 
         async def check_evidence(state: AgentRunState) -> None:
+            if "context_binding" in state or state.get("graph_revision") == GRAPH_REVISION:
+                if principal is None or bind_context(state) != state:
+                    raise ExecutionCapabilityError(
+                        "checkpoint_incompatible", "Text context binding changed"
+                    )
+                if not await self._state_owner.supervise_execution(lease, principal):
+                    raise LostLeaseError("Text execution lost authority")
+                if self._data_adapter is not None:
+                    current = bind_context(await self._data_adapter.load(command, principal))
+                    if any(state.get(field) != current.get(field) for field in _TRUSTED_FIELDS) or (
+                        state.get("context_binding") != current.get("context_binding")
+                    ):
+                        raise ExecutionCapabilityError(
+                            "checkpoint_incompatible", "Text execution pins changed"
+                        )
             if not state.get("spec", {}).get("knowledgeRefs"):
                 return
             if (
@@ -276,6 +331,26 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                 await self._knowledge.recheck(
                     principal, context, UUID(state["agent_version_id"]), check
                 )
+                if compacted is not None:
+                    current_head = await active_saver.aget_tuple(config)
+                    if current_head is None or compaction is None:
+                        raise ExecutionCapabilityError(
+                            "checkpoint_incompatible", "Compaction head missing"
+                        )
+                    ledger = read_state(current_head.checkpoint["channel_values"])
+                    verified = await compaction.resolve(
+                        state,
+                        principal,
+                        lease,
+                        active_saver,
+                        current_head.checkpoint["id"],
+                        ledger,
+                        allow_new=False,
+                    )
+                    if verified != compacted:
+                        raise ExecutionCapabilityError(
+                            "checkpoint_incompatible", "Compaction changed"
+                        )
             except KnowledgeReadError as exc:
                 raise ExecutionCapabilityError(
                     "execution_authority_denied" if exc.denied else "execution_backend_unavailable",
@@ -283,6 +358,25 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                 ) from None
 
         async def prepare(state: AgentRunState) -> dict[str, Any]:
+            if state.get("graph_revision") == GRAPH_REVISION:
+                try:
+                    if self._context_adapter is None or principal is None:
+                        raise ExecutionCapabilityError(
+                            "execution_backend_unavailable", "Text context adapter unavailable"
+                        )
+                    planned = self._context_adapter.prepare(state, principal, lease)
+                    return {
+                        "status": "running",
+                        "step_key": "generate_answer",
+                        "system_prompt": planned.system_prompt,
+                        "user_message": planned.user_message,
+                    }
+                except ExecutionCapabilityError as exc:
+                    return {
+                        "status": "failed",
+                        "error_code": exc.error_code,
+                        "error_message": exc.message,
+                    }
             prepared = await prepare_context_node(
                 state, knowledge_enabled=self._knowledge is not None
             )
@@ -357,6 +451,8 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                 principal,
                 lease,
                 context_check=check_evidence,
+                context_adapter=self._context_adapter,
+                compacted_context=lambda: compacted,
             )
         graph = compile_execution_graph(
             active_saver, model_caller=caller, result_stager=stager, context_preparer=prepare
@@ -373,31 +469,50 @@ class LangGraphRunExecutor(AsyncRunExecutor):
         try:
             head = await active_saver.aget_tuple(config)
             if head is not None:
+                durable = getattr(head, "checkpoint", {}).get("channel_values", {})
+                if (
+                    COMPACTION_CHANNEL in durable
+                    and read_state(durable).active_artifact is not None
+                    and (compaction is None or durable.get("graph_revision") != "document_qa_v1")
+                ):
+                    logger.warning("Graph resume blocked: active compaction reader unavailable")
+                    return ExecutionDisposition(
+                        disposition=ExecutionDispositionType.BLOCKED_UNKNOWN,
+                        lease_identity=lease,
+                        error_code="execution_backend_unavailable",
+                        message="Active compaction requires a compatible graph reader",
+                        terminal=False,
+                    )
                 if self._data_adapter is not None and principal is not None:
-                    trusted = await self._data_adapter.load(command, principal)
-                    durable = head.checkpoint.get("channel_values", {})
+                    trusted = bind_context(await self._data_adapter.load(command, principal))
                     if (
                         trusted.get("graph_revision")
                         and durable.get("graph_revision") != trusted["graph_revision"]
                     ):
                         raise ExecutionCapabilityError(
-                            "checkpoint_incompatible", "Document graph revision mismatch"
+                            "checkpoint_incompatible", "Graph revision mismatch"
                         )
-                    # Re-read current protected input and immutable pins even
-                    # when generation is already a durable pending write.
-                    for field in (
-                        "tenant_id",
-                        "workspace_id",
-                        "run_id",
-                        "job_id",
-                        "agent_version_id",
-                        "inputs",
-                        "spec",
-                        "model_config_id",
-                        "requested_provider",
-                        "requested_model",
-                        "settings",
-                    ):
+                elif self._context_adapter is not None:
+                    assert self._input_loader is not None
+                    trusted = bind_context(await self._input_loader(command))
+                else:
+                    trusted = {}
+                # Text checkpoints require every pin, even after a durable answer.
+                text_checkpoint = (
+                    "context_binding" in durable
+                    or "context_binding" in trusted
+                    or durable.get("graph_revision") == GRAPH_REVISION
+                )
+                if text_checkpoint and (
+                    durable.get("context_binding") != trusted.get("context_binding")
+                    or durable.get("graph_revision") != trusted.get("graph_revision")
+                    or any(durable.get(key) != trusted.get(key) for key in _TRUSTED_FIELDS)
+                ):
+                    raise ExecutionCapabilityError(
+                        "checkpoint_incompatible", "Text checkpoint binding or pins changed"
+                    )
+                if not text_checkpoint and self._data_adapter is not None:
+                    for field in _TRUSTED_FIELDS:
                         if field in durable and durable[field] != trusted.get(field):
                             raise ValueError("Checkpoint execution pins differ from trusted input")
                 # Resume from durable state; never replay the original input.
@@ -408,15 +523,61 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                 assert self._input_loader is not None
                 input_data = await self._input_loader(command)
 
-            # The v1 overload erases the graph's declared output TypedDict.
-            invocation = cast(
-                Awaitable[AgentRunState], graph.ainvoke(input_data, config, durability="sync")
-            )
-            result_state = (
-                await self._supervised(invocation, principal, lease)
-                if self._result_finalizer is not None and principal is not None
-                else await invocation
-            )
+            if input_data is not None:
+                input_data = bind_context(input_data)
+
+            async def invoke(
+                graph_input: AgentRunState | None, *, pause: bool = False
+            ) -> AgentRunState:
+                invocation = cast(
+                    Awaitable[AgentRunState],
+                    graph.ainvoke(
+                        graph_input,
+                        config,
+                        durability="sync",
+                        interrupt_before=["generate_answer"] if pause else None,
+                    ),
+                )
+                if self._result_finalizer is not None and principal is not None:
+                    return await self._supervised(invocation, principal, lease)
+                return await invocation
+
+            starting = input_data if input_data is not None else cast(AgentRunState, durable)
+            if compaction is not None and principal is not None:
+                ledger = read_state(dict(starting))
+                if ledger.active_artifact is not None:
+                    assert head is not None
+                    compacted = await compaction.resolve(
+                        starting,
+                        principal,
+                        lease,
+                        active_saver,
+                        head.checkpoint["id"],
+                        ledger,
+                        allow_new=False,
+                    )
+                elif compaction.enabled(starting):
+                    if not starting.get("knowledge_context"):
+                        await invoke(input_data, pause=True)
+                        input_data = None
+                    snapshot = await graph.aget_state(config)
+                    if snapshot.next == ("generate_answer",) and snapshot.values.get(
+                        "knowledge_context"
+                    ):
+                        current = await active_saver.aget_tuple(config)
+                        if current is None:
+                            raise ValueError("Missing Document QA preparation checkpoint")
+                        values = current.checkpoint["channel_values"]
+                        compacted = await compaction.resolve(
+                            cast(AgentRunState, values),
+                            principal,
+                            lease,
+                            active_saver,
+                            current.checkpoint["id"],
+                            read_state(values),
+                            allow_new=True,
+                        )
+            result_state = await invoke(input_data)
         except ExecutionCapabilityError as exc:
             # A verified pre-dispatch input/capability denial has a known
             # outcome; close it through the fenced owner, without a retry.
@@ -471,7 +632,17 @@ class LangGraphRunExecutor(AsyncRunExecutor):
                 if self._result_finalizer is not None:
                     if principal is None:
                         raise ValueError("Verified principal required for result finalization")
-                    await check_evidence(result_state)
+                    try:
+                        await check_evidence(result_state)
+                    except ExecutionCapabilityError as exc:
+                        # This read check precedes activation. A known source
+                        # denial/outage is not an ambiguous terminal commit;
+                        # close under the existing fence and keep accounting.
+                        return await self._state_owner.fail_execution(
+                            lease_identity=lease,
+                            error_code=exc.error_code,
+                            message=exc.message,
+                        )
                     disposition = await self._supervised(
                         self._result_finalizer.finalize(
                             command, result_state, principal, active_saver

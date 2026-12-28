@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent_runtime.application.run_events import RunEventDTO
 from agent_runtime.application.run_result import VerifiedFinalization
 from agent_runtime.auth import RuntimePrincipal, has_effective_runtime_scope
+from agent_runtime.persistence.checkpoint_scope import bind_checkpoint_scope
 from agent_runtime.persistence.execution_repository import LostLeaseError, is_lease_fence_valid
 from agent_runtime.persistence.run_admission_repository import RunAdmissionRepository
 from agent_runtime.persistence.run_event_repository import RunEventRepository
@@ -170,6 +171,7 @@ class RunResultRepository:
             )
         ):
             raise LostLeaseError("Model step association changed")
+        await bind_checkpoint_scope(session, lease)
         checkpoint = (
             await session.execute(
                 text("""

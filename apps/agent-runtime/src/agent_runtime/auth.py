@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
-import hmac
 import json
 import logging
 import time
@@ -16,6 +13,7 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from platform_common.jwt_codec import decode_jwt_unverified, verify_jwt_hs256
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -380,14 +378,6 @@ def close_shared_parent_session_verifier() -> None:
 _bearer = HTTPBearer(auto_error=False)
 
 
-def _decode_segment(value: str) -> bytes:
-    padding = "=" * (-len(value) % 4)
-    try:
-        return base64.urlsafe_b64decode(value + padding)
-    except (ValueError, TypeError) as exc:
-        raise ValueError("invalid_token_encoding") from exc
-
-
 def _as_uuid_claim(payload: dict[str, object], name: str) -> str:
     value = payload.get(name)
     if not isinstance(value, str):
@@ -405,23 +395,19 @@ def verify_runtime_token(
     if len(active_settings.runtime_jwt_secret) < 32:
         raise ValueError("runtime_jwt_secret_not_configured")
 
-    parts = token.split(".")
-    if len(parts) != 3:
-        raise ValueError("invalid_token")
-    encoded_header, encoded_payload, encoded_signature = parts
-    header = json.loads(_decode_segment(encoded_header))
-    payload = json.loads(_decode_segment(encoded_payload))
+    try:
+        header, payload, _, _ = decode_jwt_unverified(token)
+    except ValueError as exc:
+        raise ValueError("invalid_token") from exc
     if not isinstance(header, dict) or header.get("alg") != "HS256":
         raise ValueError("unsupported_token_algorithm")
     if not isinstance(payload, dict):
         raise ValueError("invalid_token_payload")  # noqa: TRY004 -- callers translate malformed tokens from ValueError to 401
 
-    signed = f"{encoded_header}.{encoded_payload}".encode("ascii")
-    expected = hmac.new(
-        active_settings.runtime_jwt_secret.encode("utf-8"), signed, hashlib.sha256
-    ).digest()
-    if not hmac.compare_digest(expected, _decode_segment(encoded_signature)):
-        raise ValueError("invalid_token_signature")
+    try:
+        payload = verify_jwt_hs256(token, active_settings.runtime_jwt_secret)
+    except ValueError as exc:
+        raise ValueError("invalid_token_signature") from exc
 
     now = int(time.time())
     exp = payload.get("exp")

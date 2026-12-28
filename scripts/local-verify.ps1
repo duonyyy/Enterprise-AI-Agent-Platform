@@ -80,13 +80,13 @@ foreach ($line in Get-Content ".env") {
 $env:E5_MODEL_SNAPSHOT = $envMap["E5_MODEL_SNAPSHOT"]
 $env:E5_TEST_QDRANT_URL = "http://127.0.0.1:6333"
 $pytestOut = (uv run --no-sync pytest -v `
-    tests/contract/test_e5_retrieval.py `
-    tests/contract/test_ingestion_quarantine.py `
-    tests/contract/test_deep_healthcheck.py `
-    tests/integration/test_e5_embedding.py `
-    apps/control-api/tests/test_health.py `
-    apps/agent-runtime/tests/test_health.py `
-    apps/jobs-worker/tests/test_worker.py 2>&1 | Out-String)
+    tests/contract/knowledge/test_e5_retrieval.py `
+    tests/contract/knowledge/test_ingestion_quarantine.py `
+    tests/contract/platform/test_deep_healthcheck.py `
+    tests/integration/knowledge/indexing/test_e5_embedding.py `
+    apps/control-api/tests/operations/test_health.py `
+    apps/agent-runtime/tests/model_gateway/test_model_readiness.py `
+    apps/jobs-worker/tests/execution/test_worker.py 2>&1 | Out-String)
 $pytestExit = $LASTEXITCODE
 Save-RedactedText "05-pytest-results.txt" $pytestOut
 if ($pytestExit -ne 0) {

@@ -2,11 +2,12 @@
 
 import React, { useState, useCallback, useMemo } from "react";
 import { Modal, Button, Input } from "@enterprise/ui";
-import { CreateAgentDraftDTO } from "@enterprise/api-client";
+import { CreateAgentDraftDTO, defaultApiClient, KnowledgeBase } from "@enterprise/api-client";
 import { slugifyAgentName } from "../../../../../lib/agent-draft-state";
 import { ExecutionMode, StarterTemplate } from "./agent-list";
 
 export interface AgentCreateModalProps {
+  workspaceId: string;
   isOpen: boolean;
   onClose: () => void;
   onSubmit: (dto: CreateAgentDraftDTO) => Promise<boolean>;
@@ -17,6 +18,7 @@ export interface AgentCreateModalProps {
 }
 
 export function AgentCreateModal({
+  workspaceId,
   isOpen,
   onClose,
   onSubmit,
@@ -34,6 +36,50 @@ export function AgentCreateModal({
   const [maxWallTime, setMaxWallTime] = useState<number | string>(initialTemplate?.maxWallTime ?? 180);
   const [maxTokens, setMaxTokens] = useState<number | string>(initialTemplate?.maxTokens ?? 16000);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+  const [knowledgeRefs, setKnowledgeRefs] = useState<string[]>([]);
+  const [bases, setBases] = useState<KnowledgeBase[]>([]);
+  const [baseCursor, setBaseCursor] = useState<string | null>(null);
+  const [baseStatus, setBaseStatus] = useState<"loading" | "ready" | "error">("loading");
+  const baseRequest = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const controller = new AbortController();
+    baseRequest.current = controller;
+    setKnowledgeRefs([]);
+    setBases([]);
+    setBaseCursor(null);
+    setBaseStatus("loading");
+    void defaultApiClient.listKnowledgeBases(workspaceId, { signal: controller.signal }).then(
+      (page) => {
+        if (controller.signal.aborted) return;
+        setBases(page.items.filter((base) => base.effective_actions.includes("read")));
+        setBaseCursor(page.next_cursor);
+        setBaseStatus("ready");
+      },
+      () => { if (!controller.signal.aborted) setBaseStatus("error"); },
+    );
+    return () => controller.abort();
+  }, [isOpen, workspaceId]);
+
+  const loadMoreBases = async () => {
+    const controller = baseRequest.current;
+    if (!controller || controller.signal.aborted || !baseCursor || baseStatus === "loading") return;
+    setBaseStatus("loading");
+    try {
+      const page = await defaultApiClient.listKnowledgeBases(workspaceId, {
+        signal: controller.signal, cursor: baseCursor,
+      });
+      if (controller.signal.aborted) return;
+      setBases((previous) => [...new Map([...previous, ...page.items.filter(
+        (base) => base.effective_actions.includes("read"),
+      )].map((base) => [base.id, base])).values()]);
+      setBaseCursor(page.next_cursor);
+      setBaseStatus("ready");
+    } catch {
+      if (!controller.signal.aborted) setBaseStatus("error");
+    }
+  };
 
   // Sync with template when opened with a template
   React.useEffect(() => {
@@ -55,9 +101,9 @@ export function AgentCreateModal({
       name.trim() ||
         slug.trim() ||
         instructions.trim() ||
-        modelRef.trim()
+        modelRef.trim() || knowledgeRefs.length
     );
-  }, [name, slug, instructions, modelRef]);
+  }, [name, slug, instructions, modelRef, knowledgeRefs]);
 
   const handleNameChange = (val: string) => {
     setName(val);
@@ -159,7 +205,7 @@ export function AgentCreateModal({
       },
       toolRefs: [],
       skillRefs: [],
-      knowledgeRefs: [],
+      knowledgeRefs,
       limits: {
         maxSteps: stepsNum,
         maxWallTimeSeconds: wallTimeNum,
@@ -183,6 +229,7 @@ export function AgentCreateModal({
       setMaxWallTime(180);
       setMaxTokens(16000);
       setValidationErrors({});
+      setKnowledgeRefs([]);
     }
   };
 
@@ -217,6 +264,22 @@ export function AgentCreateModal({
       }
     >
       <form id="create-agent-form" onSubmit={handleSubmit} className="modal-form-vertical" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        <fieldset disabled={isSubmitting} className="rounded-md border border-[var(--border-strong)] p-3">
+          <legend>Knowledge Bases</legend>
+          <p>Chọn tối đa 5 kho có quyền đọc để Agent trả lời từ tài liệu đã xuất bản.</p>
+          {baseStatus === "loading" && <p role="status">Đang tải kho tài liệu…</p>}
+          {baseStatus === "error" && <p role="alert">Chưa tải được kho tài liệu. Đóng và mở lại biểu mẫu để thử lại.</p>}
+          {baseStatus === "ready" && bases.length === 0 && <p>Chưa có kho tài liệu có quyền đọc.</p>}
+          {bases.map((base) => <label key={base.id} className="flex items-center gap-2 py-1">
+            <input type="checkbox" checked={knowledgeRefs.includes(base.id)}
+              disabled={!knowledgeRefs.includes(base.id) && knowledgeRefs.length >= 5}
+              onChange={(event) => setKnowledgeRefs((previous) => event.target.checked
+                ? [...previous, base.id] : previous.filter((id) => id !== base.id))} />
+            {base.name}
+          </label>)}
+          {baseCursor && <Button type="button" variant="secondary" disabled={baseStatus === "loading"}
+            onClick={() => void loadMoreBases()}>Xem thêm kho</Button>}
+        </fieldset>
         <Input
           id="new-agent-name"
           label="Tên Agent *"

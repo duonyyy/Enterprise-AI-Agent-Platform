@@ -16,7 +16,7 @@ import uvicorn
 from control_api.core import database
 from control_api.core.settings import settings
 
-from tests.integration.test_workspace_rbac_browser_e2e import (
+from tests.integration.workspaces.test_rbac_browser import (
     _find_free_port,
     _find_playwright_python,
 )

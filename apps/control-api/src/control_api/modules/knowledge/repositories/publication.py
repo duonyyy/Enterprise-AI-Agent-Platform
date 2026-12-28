@@ -1,15 +1,21 @@
 """Read/manage publication, with all remote reads outside the final transaction."""
 
+import hashlib
 import time
 from datetime import timedelta
 from uuid import UUID
 
+from agent_contracts.knowledge_compaction import (
+    KnowledgeCompactionAnnotations,
+    KnowledgeCompactionReceipt,
+)
 from agent_contracts.knowledge_indexing import (
     DocumentPublishedEvent,
     IndexPlan,
     IndexProof,
     Publication,
 )
+from agent_contracts.manifest import canonicalize_json
 from control_api.modules.knowledge.models.contracts import Actor, KnowledgeError, Payload
 from control_api.modules.knowledge.models.publication import (
     PublicationSnapshot,
@@ -52,18 +58,22 @@ class PublicationRepository:
         )
         if selector is None:
             raise KnowledgeError("not_found", 404)
-        _, actions = await repo.base(session, actor, role, selector["base_id"])
+        _, actions = await repo.base(session, actor, role, selector["base_id"], read_lock=reading)
         if reading and "read" not in actions:
             raise KnowledgeError("not_found", 404)
         if restoring and "manage" not in actions:
             raise KnowledgeError("forbidden", 403)
         if not (reading or restoring) and not {"read", "manage"} <= actions:
             raise KnowledgeError("forbidden", 403)
+        lock_clause = " FOR SHARE" if reading else " FOR UPDATE"
         document = (
             (
                 await session.execute(
-                    text("""SELECT revision,deleted_at,base_id,publication_suspended,deletion_epoch FROM knowledge.documents
-            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id FOR UPDATE"""),
+                    text(
+                        """SELECT revision,deleted_at,base_id,publication_suspended,deletion_epoch FROM knowledge.documents
+            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id"""
+                        + lock_clause
+                    ),
                     {**actor.params(), "id": selector["document_id"]},
                 )
             )
@@ -73,8 +83,11 @@ class PublicationRepository:
         row = (
             (
                 await session.execute(
-                    text("""SELECT * FROM knowledge.document_versions
-            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id FOR UPDATE"""),
+                    text(
+                        """SELECT * FROM knowledge.document_versions
+            WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id AND id=:id"""
+                        + lock_clause
+                    ),
                     {**actor.params(), "id": version},
                 )
             )
@@ -191,6 +204,8 @@ class PublicationRepository:
                 row["normalized_size_bytes"],
             ),
             document["deletion_epoch"],
+            row.get("compaction_annotations"),
+            row["published_at"],
         )
 
     async def inspect(self, actor: Actor, version: UUID) -> PublicationSnapshot:
@@ -344,7 +359,11 @@ class PublicationRepository:
             )
 
     async def publish(
-        self, snapshot: PublicationSnapshot, expected: int, evidence: SessionEvidence
+        self,
+        snapshot: PublicationSnapshot,
+        expected: int,
+        evidence: SessionEvidence,
+        annotations: KnowledgeCompactionAnnotations | None = None,
     ) -> Publication:
         actor = snapshot.actor
         repo = self.repository
@@ -359,7 +378,42 @@ class PublicationRepository:
                 raise KnowledgeError("stale_version", 409)
             if expected >= 9223372036854775807:
                 raise KnowledgeError("version_not_ready", 409)
-            p = {**actor.params(), "document": snapshot.document_id, "version": snapshot.version_id}
+            p = {
+                **actor.params(),
+                "document": snapshot.document_id,
+                "version": snapshot.version_id,
+                "annotations": None,
+            }
+            if annotations is not None:
+                if current.published_at is not None:
+                    raise KnowledgeError("version_not_ready", 409)
+                now = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+                if annotations.valid_until <= now:
+                    raise KnowledgeError("invalid_request", 422)
+                chunks = {str(chunk["id"]): chunk for chunk in current.chunks}
+                for annotation in annotations.chunks:
+                    chunk = chunks.get(str(annotation.chunk_id))
+                    if chunk is None:
+                        raise KnowledgeError("invalid_request", 422)
+                    content = str(chunk["content"])
+                    if hashlib.sha256(
+                        content.encode("utf8")
+                    ).hexdigest() != annotation.content_sha256 or any(
+                        span.end > len(content) for span in annotation.ranges
+                    ):
+                        raise KnowledgeError("invalid_request", 422)
+                receipt = KnowledgeCompactionReceipt(
+                    schema_version="1.0",
+                    annotation_revision=1,
+                    tenant_id=actor.tenant_id,
+                    workspace_id=actor.workspace_id,
+                    document_version_id=snapshot.version_id,
+                    issuing_user_id=actor.user_id,
+                    issued_at=now,
+                    deletion_epoch=current.deletion_epoch,
+                    annotations=annotations,
+                )
+                p["annotations"] = canonicalize_json(receipt.model_dump(mode="json")).decode()
             # All versions of this document are serialized by its row lock.
             await session.execute(
                 text("""UPDATE knowledge.document_versions SET status='superseded'
@@ -369,6 +423,7 @@ class PublicationRepository:
             )
             await session.execute(
                 text("""UPDATE knowledge.document_versions SET status='published',
+                compaction_annotations=COALESCE(CAST(:annotations AS jsonb),compaction_annotations),
                 published_at=COALESCE(published_at,clock_timestamp()) WHERE tenant_id=:tenant_id
                 AND workspace_id=:workspace_id AND id=:version"""),
                 p,

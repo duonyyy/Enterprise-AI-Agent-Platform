@@ -241,6 +241,8 @@ class KnowledgeRepository:
         role: str,
         base_id: UUID,
         required: str | None = None,
+        *,
+        read_lock: bool = False,
     ) -> tuple[Row, set[str]]:
         p = {**actor.params(), "base_id": base_id, "user_key": str(actor.user_id), "role": role}
         row = (
@@ -249,7 +251,11 @@ class KnowledgeRepository:
                     text(
                         "SELECT * FROM knowledge.bases WHERE "
                         + SCOPE
-                        + " AND id=:base_id FOR UPDATE"
+                        + (
+                            " AND id=:base_id FOR SHARE"
+                            if read_lock
+                            else " AND id=:base_id FOR UPDATE"
+                        )
                     ),
                     p,
                 )

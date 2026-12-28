@@ -18,6 +18,7 @@ from agent_runtime.application.run_data_service import RunDataService
 from agent_runtime.auth import RuntimePrincipal
 from agent_runtime.engines.langgraph.context import validate_fixed_plan_spec, validate_inputs
 from agent_runtime.engines.langgraph.state import AgentRunState
+from agent_runtime.persistence.compaction_attempts import COMPACTION_CHANNEL
 
 SessionFactory = Callable[[str, str, str | None], AbstractAsyncContextManager[AsyncSession]]
 
@@ -131,7 +132,10 @@ class ExecutionDataAdapter:
     async def stage(
         self, state: AgentRunState, principal: RuntimePrincipal, lease: LeaseIdentity
     ) -> dict[str, Any]:
-        validate_execution_payload("execution-state", state)
+        validate_execution_payload(
+            "execution-state",
+            {key: value for key, value in state.items() if key != COMPACTION_CHANNEL},
+        )
         if (state.get("run_id"), state.get("tenant_id"), state.get("workspace_id")) != (
             lease.run_id,
             lease.tenant_id,

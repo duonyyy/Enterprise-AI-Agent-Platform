@@ -1,0 +1,415 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/compaction-candidate.v1.schema.json",
+  "title": "compaction-candidate",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "transform_revision": {
+      "const": "extractive-v1"
+    },
+    "parent_context_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "expected_head": {
+      "type": "object",
+      "properties": {
+        "checkpoint_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "context_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "lease_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "checkpoint_ref",
+        "context_revision",
+        "lease_ref"
+      ],
+      "additionalProperties": false
+    },
+    "authority_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "projected_context": {
+      "$ref": "https://enterprise.vinai.vn/contracts/context-build-request.v1.schema.json"
+    },
+    "source_digests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "segment_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "content_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "segment_id",
+          "content_hash"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 2,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "continuity": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "category": {
+            "enum": [
+              "goal",
+              "constraint",
+              "decision",
+              "failed_test",
+              "failed_attempt",
+              "open_issue",
+              "next_action",
+              "evidence"
+            ]
+          },
+          "span": {
+            "type": "object",
+            "properties": {
+              "segment_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "quote": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 262144
+              }
+            },
+            "required": [
+              "segment_id",
+              "start",
+              "end",
+              "quote"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "item_id",
+          "category",
+          "span"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "execution_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "checkpoint",
+              "tool_operation",
+              "approval",
+              "artifact"
+            ]
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "transforms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source_group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "action": {
+            "enum": [
+              "KEEP",
+              "EXTRACT",
+              "DROP_DUPLICATE"
+            ]
+          },
+          "target_group_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_segment_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "minItems": 1,
+            "maxItems": 256,
+            "uniqueItems": true
+          },
+          "output_segment_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "minItems": 0,
+            "maxItems": 256,
+            "uniqueItems": true
+          },
+          "spans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "segment_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 2147483647
+                },
+                "end": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "quote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 262144
+                }
+              },
+              "required": [
+                "segment_id",
+                "start",
+                "end",
+                "quote"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 512,
+            "uniqueItems": true
+          },
+          "archive_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "source_group_id",
+          "action",
+          "target_group_id",
+          "source_segment_ids",
+          "output_segment_ids",
+          "spans",
+          "archive_ref"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "location": {
+            "enum": [
+              "kept",
+              "excerpt"
+            ]
+          },
+          "target_segment_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "excerpt_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "item_id",
+          "location",
+          "target_segment_id",
+          "excerpt_index"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "measurement": {
+      "type": "object",
+      "properties": {
+        "before_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "after_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "input_allowance_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "target_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "basis": {
+          "enum": [
+            "test_exact",
+            "provider_exact",
+            "validated_upper_bound"
+          ]
+        },
+        "profile_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "renderer_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "before_tokens",
+        "after_tokens",
+        "input_allowance_tokens",
+        "target_tokens",
+        "basis",
+        "profile_revision",
+        "renderer_revision"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "request_id",
+    "transform_revision",
+    "parent_context_ref",
+    "expected_head",
+    "authority_revision",
+    "projected_context",
+    "source_digests",
+    "continuity",
+    "execution_refs",
+    "transforms",
+    "coverage",
+    "measurement"
+  ],
+  "additionalProperties": false
+}

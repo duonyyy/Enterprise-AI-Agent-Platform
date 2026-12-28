@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/knowledge-compaction-receipt.v1.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "annotation_revision", "tenant_id", "workspace_id", "document_version_id", "issuing_user_id", "issued_at", "deletion_epoch", "annotations"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "annotation_revision": {"const": 1},
+    "tenant_id": {"type": "string", "format": "uuid"},
+    "workspace_id": {"type": "string", "format": "uuid"},
+    "document_version_id": {"type": "string", "format": "uuid"},
+    "issuing_user_id": {"type": "string", "format": "uuid"},
+    "issued_at": {"type": "string", "format": "date-time"},
+    "deletion_epoch": {"type": "integer", "minimum": 0},
+    "annotations": {"$ref": "knowledge-compaction-annotations.v1.schema.json"}
+  }
+}

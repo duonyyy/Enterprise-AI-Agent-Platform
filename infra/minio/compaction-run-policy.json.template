@@ -1,0 +1,25 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketVersioning"],
+      "Resource": ["arn:aws:s3:::${BUCKET}"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": [
+        "arn:aws:s3:::${BUCKET}/tenants/${TENANT}/workspaces/${WORKSPACE}/runs/${RUN}/input/*",
+        "arn:aws:s3:::${BUCKET}/tenants/${TENANT}/workspaces/${WORKSPACE}/runs/${RUN}/message/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"],
+      "Resource": [
+        "arn:aws:s3:::${BUCKET}/tenant/${TENANT}/workspace/${WORKSPACE}/run/${RUN}/compaction/*"
+      ]
+    }
+  ]
+}

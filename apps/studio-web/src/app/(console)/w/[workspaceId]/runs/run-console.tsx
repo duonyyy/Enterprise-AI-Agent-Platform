@@ -1,15 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, PageHeader } from "@enterprise/ui";
 import {
   ApiClientError, defaultApiClient, RuntimeApiClient, isRunTerminal,
-  RUN_INPUT_MAX_BYTES, RUN_POLL_INTERVAL_MS, RUN_POLL_LIMIT, RUN_STATUS_LABELS,
+  RUN_INPUT_MAX_BYTES, RUN_STATUS_LABELS,
   type AgentDraftMetadata, type AgentPublication, type RunMetadataResponse, type RunResultResponse,
   type KnowledgeSource,
 } from "@enterprise/api-client";
 import { useWorkspaceSession } from "../workspace-context";
 import { clearRunIntent, readRunIntent, storeRunIntent, type RunIntent } from "../../../../../features/runs/run-intent";
+import { monitorRun, CONNECTION_LABELS, type RunConnection } from "../../../../../features/runs/run-monitor";
 import styles from "./runs.module.css";
 import { SourceDialog } from "../knowledge/knowledge-search";
 import { LocationList } from "../knowledge/knowledge-view";
@@ -18,6 +19,13 @@ const runtime = new RuntimeApiClient(defaultApiClient);
 type Submission = { kind: "idle" } | { kind: "sending" | "unknown"; intent: RunIntent; question: string };
 type RunView = { kind: "empty" | "loading" } | {
   kind: "run"; metadata: RunMetadataResponse; result: RunResultResponse | null;
+};
+
+const runErrors: Partial<Record<NonNullable<RunMetadataResponse["error_code"]>, string>> = {
+  execution_capability_unsupported: "Agent sử dụng tính năng chưa được hỗ trợ hoặc đọc tài liệu chưa được bật.",
+  knowledge_evidence_unavailable: "Không đủ tài liệu được phép đọc để trả lời câu hỏi này.",
+  context_budget_exceeded: "Nội dung quá dài để Agent xử lý trong một lần. Hãy rút ngắn câu hỏi hoặc chia thành nhiều câu.",
+  token_budget_exceeded: "Lần chạy đã đạt giới hạn độ dài cho câu hỏi và câu trả lời.",
 };
 
 function message(error: unknown): string {
@@ -35,8 +43,9 @@ function message(error: unknown): string {
 
 export function RunConsole({ workspaceId }: { workspaceId: string }) {
   const session = useWorkspaceSession();
+  const scope = useMemo(() => ({ signal: session.requestSignal, key: crypto.randomUUID() }), [session.requestSignal]);
   if (session.currentWorkspaceId !== workspaceId || session.requestSignal.aborted) return null;
-  return <ScopedConsole key={`${workspaceId}:${session.currentUser.user_id}`}
+  return <ScopedConsole key={`${workspaceId}:${session.currentUser.user_id}:${scope.key}`}
     workspaceId={workspaceId} actor={session.currentUser.user_id} signal={session.requestSignal} />;
 }
 
@@ -62,12 +71,17 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
   const [refresh, setRefresh] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
+  const monitoring = useRef<AbortController | null>(null);
+  const eventCursor = useRef({ runId: "", sequence: 0 });
+  const [connection, setConnection] = useState<RunConnection>("connecting");
+  const [scopeActive, setScopeActive] = useState(true);
+  const viewGeneration = useRef(0);
 
   // Cleanup aborts HTTP only. Server-side cancellation always requires the explicit action.
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
-    const abort = () => controller.abort();
+    const abort = () => { controller.abort(); setScopeActive(false); setView({ kind: "empty" }); setSource(null); setQuestion(""); };
     if (signal.aborted) controller.abort();
     else signal.addEventListener("abort", abort, { once: true });
     try {
@@ -121,37 +135,35 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
     if (!runId || !ready || cancelling) return;
     const id = runId;
     const controller = new AbortController();
+    monitoring.current = controller;
     const parent = lifetime.current?.signal;
     const abort = () => controller.abort();
     if (parent?.aborted) controller.abort();
     else parent?.addEventListener("abort", abort, { once: true });
-    let timer: ReturnType<typeof setTimeout>;
-    let attempts = 0;
+    if (eventCursor.current.runId !== id) eventCursor.current = { runId: id, sequence: 0 };
     setView({ kind: "loading" }); setSource(null); setPaused(false);
-    async function poll() {
-      clearTimeout(timer); attempts += 1;
-      try {
-        const metadata = await runtime.getRun(workspaceId, id, controller.signal);
-        const result = metadata.status === "succeeded"
-          ? await runtime.getResult(workspaceId, metadata.run_id, controller.signal) : null;
-        if (controller.signal.aborted) return;
-        setView({ kind: "run", metadata, result }); setError("");
-        if (attempts >= RUN_POLL_LIMIT) {
-          // Do not keep displaying protected content after automatic access checks stop.
-          setView({ kind: "run", metadata, result: null }); setPaused(true); return;
-        }
-        if (!isRunTerminal(metadata.status) || result) timer = setTimeout(() => void poll(), result ? 20_000 : RUN_POLL_INTERVAL_MS);
-      } catch (failure) {
-        if (controller.signal.aborted) return;
-        setView({ kind: "empty" }); setSource(null); setError(message(failure)); setPaused(true);
-      }
-    }
     const focus = () => { controller.abort(); setRefresh((value) => value + 1); };
-    void poll(); window.addEventListener("focus", focus);
-    return () => { controller.abort(); clearTimeout(timer); parent?.removeEventListener("abort", abort); window.removeEventListener("focus", focus); };
+    void monitorRun({ client: runtime, workspaceId, runId: id, signal: controller.signal,
+      cursor: eventCursor.current,
+      snapshot: (metadata, result) => {
+        if (!controller.signal.aborted) { setView({ kind: "run", metadata, result }); setError(""); }
+      },
+      connection: (state) => { if (!controller.signal.aborted) setConnection(state); },
+      clear: (reason) => {
+        if (!controller.signal.aborted) {
+          setView({ kind: "empty" });
+          setSource(null); setError(reason); setPaused(true);
+        }
+      },
+    });
+    window.addEventListener("focus", focus);
+    return () => { controller.abort(); parent?.removeEventListener("abort", abort); window.removeEventListener("focus", focus); };
   }, [runId, workspaceId, ready, refresh, cancelling]);
 
   function openRun(id: string | null) {
+    viewGeneration.current++;
+    monitoring.current?.abort();
+    setCancelling(false);
     setView({ kind: "empty" }); setSource(null); setError(""); setRunId(id); setRefresh((value) => value + 1);
     const url = new URL(window.location.href);
     if (id) url.searchParams.set("run", id); else url.searchParams.delete("run");
@@ -164,14 +176,16 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
     if (!ready || submitLock.current || !request || request.aborted) return;
     const publication = publications.find((item) => item.publication_id === publicationId);
     const text = submission.kind !== "idle" && submission.question ? submission.question : question.trim();
-    if (!text || new TextEncoder().encode(JSON.stringify({ question: text })).length > RUN_INPUT_MAX_BYTES) {
-      setError("Hãy nhập câu hỏi không rỗng và ngắn hơn 64 KiB."); return;
-    }
     if (submission.kind === "idle" && !publication) return;
     const intent = submission.kind === "idle" ? {
       actor, workspace: workspaceId, version: publication?.agent_version_id ?? "", key: crypto.randomUUID(),
       environment: publication?.environment,
     } : submission.intent;
+    const inputs = { question: text, environment: intent.environment };
+    if (!text) { setError("Hãy nhập câu hỏi."); return; }
+    if (new TextEncoder().encode(JSON.stringify(inputs)).length > RUN_INPUT_MAX_BYTES) {
+      setError("Hãy rút ngắn câu hỏi để gửi được trong một lần."); return;
+    }
     submitLock.current = true;
     try { storeRunIntent(sessionStorage, intent); }
     catch {
@@ -182,7 +196,7 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
       openRun(null); setAvailability("");
       setSubmission({ kind: "sending", intent, question: text }); setError(""); setView({ kind: "empty" });
       const accepted = await runtime.startRun({ workspace_id: workspaceId, agent_version_id: intent.version,
-        inputs: { question: text, environment: submission.kind === "idle" ? publication?.environment : submission.intent.environment } }, intent.key, request);
+        inputs }, intent.key, request);
       if (request.aborted) return;
       // Persist the durable run link before dropping recovery metadata.
       openRun(accepted.run_id); clearRunIntent(sessionStorage, intent);
@@ -202,19 +216,23 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
   async function cancel() {
     const request = lifetime.current?.signal;
     if (!runId || !request || request.aborted || cancelling) return;
-    setCancelling(true); setView({ kind: "empty" }); setError("");
+    const targetRun = runId;
+    const generation = viewGeneration.current;
+    monitoring.current?.abort();
+    setCancelling(true); setView({ kind: "empty" }); setSource(null); setError("");
     try {
       const response = await runtime.cancelRun(workspaceId, runId, request);
-      if (request.aborted) return;
+      if (request.aborted || viewGeneration.current !== generation || eventCursor.current.runId !== targetRun) return;
       setView({ kind: "empty" }); setRefresh((value) => value + 1);
       setAvailability(response.status === "cancelled" ? "Đã hủy lần chạy. Chi phí đã phát sinh vẫn được đối soát theo backend." : "");
     } catch (failure) {
-      if (!request.aborted) { setView({ kind: "empty" }); setError(`${message(failure)} Hãy kiểm tra trạng thái trước khi hủy lại.`); setPaused(true); }
-    } finally { if (!request.aborted) setCancelling(false); }
+      if (!request.aborted && viewGeneration.current === generation) { setView({ kind: "empty" }); setError(`${message(failure)} Hãy kiểm tra trạng thái trước khi hủy lại.`); setPaused(true); }
+    } finally { if (!request.aborted && viewGeneration.current === generation) setCancelling(false); }
   }
 
   const locked = submission.kind !== "idle";
   const metadata = view.kind === "run" ? view.metadata : null;
+  if (!scopeActive || signal.aborted) return null;
   return <div className={styles.page}>
     <PageHeader title="Hỏi đáp với Agent" description="Chọn phiên bản đã phát hành và gửi một câu hỏi."
       breadcrumbs={[{ label: "Workspace", href: `/w/${workspaceId}/overview` }, { label: "Hỏi đáp", isCurrent: true }]} />
@@ -255,14 +273,12 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
         <h2>Kết quả</h2>
         {error && <p role="alert">{error}</p>}
         {availability && <p role="status">{availability}</p>}
+        {runId && <p role="status" aria-live="polite" aria-atomic="true">{CONNECTION_LABELS[connection]}</p>}
         {view.kind === "loading" && <p role="status">Đang kiểm tra trạng thái…</p>}
         {!runId && view.kind === "empty" && !error && <p>Kết quả sẽ xuất hiện sau khi backend tiếp nhận và xử lý câu hỏi.</p>}
         {metadata && <>
           <p role="status">{RUN_STATUS_LABELS[metadata.status]}</p>
-          {metadata.error_code && <p>{metadata.error_code === "execution_capability_unsupported"
-            ? "Agent sử dụng tính năng chưa được hỗ trợ hoặc đọc tài liệu chưa được bật."
-            : metadata.error_code === "knowledge_evidence_unavailable" ? "Không đủ tài liệu được phép đọc để trả lời câu hỏi này."
-            : `Mã xử lý: ${metadata.error_code}`}</p>}
+          {metadata.error_code && <p role="alert">{runErrors[metadata.error_code] ?? `Mã xử lý: ${metadata.error_code}`}</p>}
           {view.kind === "run" && view.result && <>
             {view.result.outcome === "refusal" && <p>Model từ chối trả lời yêu cầu này.</p>}
             <div className={styles.answer}>{view.result.output.text}</div>
@@ -279,7 +295,7 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
         </>}
         {paused && <p role="status">Đã tạm dừng kiểm tra tự động. Bấm kiểm tra lại để lấy trạng thái và nội dung còn được phép đọc.</p>}
         {runId && <div className={styles.actions}>
-          <Button disabled={cancelling} onClick={() => setRefresh((value) => value + 1)}>Kiểm tra trạng thái</Button>
+          <Button disabled={cancelling} onClick={() => { monitoring.current?.abort(); setRefresh((value) => value + 1); }}>{paused ? "Thử kết nối lại" : "Kiểm tra trạng thái"}</Button>
           <a className={styles.link} href={`?run=${encodeURIComponent(runId)}`}>Liên kết lần chạy</a>
           <Button onClick={() => { openRun(null); setAvailability(""); }}>Đóng kết quả</Button>
         </div>}
@@ -287,10 +303,14 @@ function ScopedConsole({ workspaceId, actor, signal }: { workspaceId: string; ac
     </div>
     {source && <SourceDialog workspaceId={workspaceId} descriptor={source} signal={signal}
       onUnavailable={() => {
+        monitoring.current?.abort();
+        setConnection("paused");
         setView({ kind: "empty" }); setSource(null);
         setError("Chưa xác minh được nguồn. Nội dung trả lời đã được ẩn; hãy kiểm tra trạng thái để đọc lại."); setPaused(true);
       }}
       onClose={() => setSource(null)} onDenied={() => {
+        monitoring.current?.abort();
+        setConnection("paused");
         setView({ kind: "empty" }); setSource(null);
         setError("Nguồn không còn được phép đọc. Nội dung trả lời đã được ẩn."); setPaused(true);
       }} />}

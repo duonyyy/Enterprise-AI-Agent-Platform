@@ -9,7 +9,7 @@ implementations:
 
 | Module | Known in-repository consumers |
 |---|---|
-| `application/state_graph.py` | `tests/recovery/test_resume_after_restart.py` (SQLite teaching fixture) and the explicit package export |
+| `application/state_graph.py` | Explicit package export; legacy checkpointer teaching helper |
 | `application/approval_manager.py` | Explicit package exports; in-memory helper, not trusted approval storage |
 | `application/outbox_dispatcher.py` | Explicit package export; not the durable event repository |
 | `knowledge/feast_store.py` | Explicit package export; in-memory lab feature store |

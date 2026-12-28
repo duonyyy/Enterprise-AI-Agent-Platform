@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from jwt.algorithms import RSAAlgorithm
 from jwt.types import Options
+from platform_common import jwt_codec
 
 _MAX_JWT_LENGTH = 65_536
 _MAX_JWKS_KEYS = 64
@@ -96,20 +97,7 @@ def verify_pkce(code_verifier: str, code_challenge: str) -> bool:
 
 def decode_jwt_unverified(token: str) -> tuple[dict[str, Any], dict[str, Any], bytes, bytes]:
     """Split and decode JWT into (header, payload, signing_input, signature_bytes)."""
-    parts = token.strip().split(".")
-    if len(parts) != 3:
-        raise ValueError("Malformed JWT: must contain exactly 3 segments separated by dots")
-    raw_header, raw_payload, raw_sig = parts
-    try:
-        header = json.loads(b64url_decode(raw_header))
-        payload = json.loads(b64url_decode(raw_payload))
-        signature = b64url_decode(raw_sig)
-    except Exception as exc:
-        raise ValueError("Malformed JWT segments") from exc
-    if not isinstance(header, dict) or not isinstance(payload, dict):
-        raise TypeError("JWT header and payload must be JSON objects")
-    signing_input = f"{raw_header}.{raw_payload}".encode("ascii")
-    return header, payload, signing_input, signature
+    return jwt_codec.decode_jwt_unverified(token.strip())
 
 
 def sign_jwt_hs256(
@@ -118,26 +106,12 @@ def sign_jwt_hs256(
     headers: dict[str, Any] | None = None,
 ) -> str:
     """Sign payload using HMAC-SHA256 (HS256)."""
-    hdr = {"alg": "HS256", "typ": "JWT"}
-    if headers:
-        hdr.update(headers)
-    encoded_header = b64url_encode(json.dumps(hdr, separators=(",", ":")).encode("utf-8"))
-    encoded_payload = b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    signing_input = f"{encoded_header}.{encoded_payload}".encode("ascii")
-    sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
-    encoded_sig = b64url_encode(sig)
-    return f"{encoded_header}.{encoded_payload}.{encoded_sig}"
+    return jwt_codec.sign_jwt_hs256(payload, secret, headers)
 
 
 def verify_jwt_hs256(token: str, secret: str) -> dict[str, Any]:
     """Verify and decode HS256 signed JWT."""
-    header, payload, signing_input, signature = decode_jwt_unverified(token)
-    if header.get("alg") != "HS256":
-        raise ValueError(f"Unsupported algorithm: {header.get('alg')}")
-    expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
-    if not hmac.compare_digest(expected_sig, signature):
-        raise ValueError("Invalid JWT signature")
-    return payload
+    return jwt_codec.verify_jwt_hs256(token.strip(), secret)
 
 
 def verify_rsa_pkcs1v15_sha256(

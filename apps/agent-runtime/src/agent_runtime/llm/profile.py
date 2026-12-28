@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 from agent_contracts.model_contracts import ModelProfile, TokenMeasurement
@@ -45,8 +48,6 @@ class TokenProfiler:
         verified = (profile.provider, profile.model_id) in self._validated_utf8_models
         tokens = len(text.encode("utf-8")) + 256 if verified else estimate_tokens_heuristic(text)
         if tools:
-            import json
-
             tools_str = json.dumps(tools)
             tokens += (
                 len(tools_str.encode("utf-8")) + 64 * len(tools)
@@ -86,3 +87,33 @@ class TokenProfiler:
                 f"for model '{profile.model_id}'"
             )
         return allowance
+
+
+class PinnedTokenizerProfiler:
+    """Bound for a reviewed tokenizer + canonical envelope and framing margin."""
+
+    def __init__(self, path: Path, digest: str, framing: int) -> None:
+        from tokenizers import Tokenizer
+
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Tokenizer digest mismatch")
+        self._tokenizer = Tokenizer.from_buffer(data)
+        self._tokenizer.no_truncation()
+        self._tokenizer.no_padding()
+        self._framing = framing
+
+    def measure(
+        self, profile: ModelProfile, text: str, tools: list[dict[str, Any]] | None = None
+    ) -> TokenMeasurement:
+        inputs = [text]
+        if tools:
+            inputs.append(json.dumps(tools))
+        count = sum(
+            len(self._tokenizer.encode(item, add_special_tokens=False).ids) for item in inputs
+        )
+        return TokenMeasurement(
+            input_tokens=count + self._framing,
+            basis="validated_upper_bound",
+            profile_revision=profile.schema_version,
+        )

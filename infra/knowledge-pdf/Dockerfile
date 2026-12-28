@@ -12,7 +12,7 @@ COPY entry.py /opt/pdf/entry.py
 COPY pdfium-source.json overlay_pdfium.py /opt/pdf/
 RUN python -I /opt/pdf/overlay_pdfium.py
 COPY build_runtime.py /opt/pdf/build_runtime.py
-RUN python -I /opt/pdf/build_runtime.py
+RUN python -I /opt/pdf/build_runtime.py --app-root /opt/pdf
 RUN chroot /runtime /usr/local/bin/python -I -c "import docling.backend.pypdfium2_backend; import pypdf"
 
 FROM scratch

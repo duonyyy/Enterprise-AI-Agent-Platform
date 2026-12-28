@@ -183,7 +183,7 @@ sequenceDiagram
 ### Các lệnh kiểm thử thực tế đã xác minh
 ```powershell
 # Chạy bộ test hợp đồng Tool Dispatcher 12 bước chuẩn hóa
-python -m pytest tests/contract/test_tool_dispatcher_12step.py -v
+python -m pytest tests/contract/runtime/test_tool_gateway.py -v
 ```
 *Bằng chứng thực tế*: **2 passed in 0.12s**.
 

@@ -134,7 +134,7 @@ sequenceDiagram
 ### Các lệnh kiểm thử thực tế đã xác minh
 ```powershell
 # Chạy bộ test hợp đồng skill manifest và bảo mật đọc tài nguyên
-python -m pytest tests/contract/test_skill_and_mcp_contracts.py -k "skill" -v
+python -m pytest tests/contract/platform/test_skill_and_mcp_contracts.py -k "skill" -v
 ```
 *Bằng chứng thực tế*: **3 passed in 0.15s**.
 

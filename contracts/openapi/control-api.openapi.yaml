@@ -3811,6 +3811,8 @@ paths:
       operationId: publish_knowledge_version
       description: Manual Publish. Requires current read AND manage, active session,
         complete verified index and document revision. Does not enable search/answer.
+        The first publication can include optional, immutable extraction ranges for
+        Document QA compaction. Ranges use half-open Unicode code point offsets.
       security:
       - SessionCookie: []
       - BearerAuth: []

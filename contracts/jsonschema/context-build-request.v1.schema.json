@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/context-build-request.v1.schema.json",
+  "title": "context-build-request",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "tenant_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "user_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "required": [
+        "tenant_id",
+        "workspace_id",
+        "user_id"
+      ],
+      "additionalProperties": false
+    },
+    "snapshot_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "policy_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "agent_version_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "run_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "profile": {
+      "$ref": "https://enterprise.vinai.vn/contracts/model-context-profile.v1.schema.json"
+    },
+    "mode": {
+      "const": "text_tools"
+    },
+    "output_reserve_tokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "safety_margin_tokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "segment_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "kind": {
+            "enum": [
+              "system_policy",
+              "agent_instruction",
+              "tool_declaration",
+              "user_message",
+              "assistant_message",
+              "retrieved_data",
+              "tool_result",
+              "summary_data",
+              "memory_data"
+            ]
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "source_revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "retention": {
+            "enum": [
+              "mandatory",
+              "optional"
+            ]
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 262144
+          },
+          "tool_call_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "segment_id",
+          "group_id",
+          "order",
+          "kind",
+          "source_ref",
+          "source_revision",
+          "retention",
+          "priority",
+          "content",
+          "tool_call_ref"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 2,
+      "maxItems": 256,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "schema_version",
+    "request_id",
+    "scope",
+    "snapshot_ref",
+    "policy_revision",
+    "agent_version_ref",
+    "run_ref",
+    "profile",
+    "mode",
+    "output_reserve_tokens",
+    "safety_margin_tokens",
+    "segments"
+  ],
+  "additionalProperties": false
+}

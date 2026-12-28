@@ -1,4 +1,7 @@
-import React, { useEffect, useRef, useId } from "react";
+"use client";
+
+import React, { useLayoutEffect, useRef } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { Button } from "./Button";
 
 export interface ModalProps {
@@ -21,223 +24,151 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidth = "480px",
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
-  const previousActiveElementRef = useRef<HTMLElement | null>(null);
-  const baseId = useId();
-  const titleId = `modal-title-${baseId}`;
-  const descId = `modal-description-${baseId}`;
+  const openerRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (!isOpen) return;
-
-    // Capture active element before modal takes focus
-    previousActiveElementRef.current = document.activeElement as HTMLElement | null;
-
-    // Prevent background scrolling
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    // Set initial focus inside dialog
-    const focusTimer = setTimeout(() => {
-      if (!dialogRef.current) return;
-      const autoFocusTarget = dialogRef.current.querySelector<HTMLElement>(
-        "[autofocus], [data-autofocus]"
-      );
-      if (autoFocusTarget && typeof autoFocusTarget.focus === "function") {
-        autoFocusTarget.focus();
-      } else {
-        const firstFocusable = dialogRef.current.querySelector<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        );
-        firstFocusable?.focus();
-      }
-    }, 50);
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-        return;
-      }
-
-      if (e.key === "Tab") {
-        if (!dialogRef.current) return;
-        const focusableNodes = Array.from(
-          dialogRef.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-          )
-        ).filter(
-          (el) =>
-            el.offsetParent !== null ||
-            (el.getClientRects && el.getClientRects().length > 0)
-        );
-
-        if (focusableNodes.length === 0) {
-          e.preventDefault();
-          return;
-        }
-
-        const firstElement = focusableNodes[0];
-        const lastElement = focusableNodes[focusableNodes.length - 1];
-
-        if (e.shiftKey) {
-          if (
-            document.activeElement === firstElement ||
-            !dialogRef.current.contains(document.activeElement)
-          ) {
-            e.preventDefault();
-            lastElement.focus();
-          }
-        } else {
-          if (document.activeElement === lastElement) {
-            e.preventDefault();
-            firstElement.focus();
-          }
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      clearTimeout(focusTimer);
-      window.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = originalOverflow;
-      // Restore focus to previous active element
-      if (
-        previousActiveElementRef.current &&
-        typeof previousActiveElementRef.current.focus === "function"
-      ) {
-        previousActiveElementRef.current.focus();
-        previousActiveElementRef.current = null;
-      }
-    };
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
+  // Modal's public API has no Dialog.Trigger. Capture before the portal mounts,
+  // including children using React autoFocus, and restore only on actual close.
+  useLayoutEffect(() => {
+    if (isOpen) {
+      openerRef.current = document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    }
+  }, [isOpen]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      aria-describedby={description ? descId : undefined}
-      style={{
-        position: "fixed",
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: "var(--bg-overlay)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 100,
-        padding: "16px",
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        ref={dialogRef}
-        style={{
-          width: "100%",
-          maxWidth,
-          maxHeight: "calc(100dvh - 32px)",
-          backgroundColor: "var(--bg-surface)",
-          border: "1px solid var(--border-strong)",
-          borderRadius: "var(--radius-lg)",
-          boxShadow: "var(--shadow-lg)",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-        }}
-      >
-        {/* Header */}
-        <div
+    <Dialog.Root open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay
           style={{
-            padding: "16px 20px",
-            flexShrink: 0,
-            borderBottom: "1px solid var(--border-subtle)",
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: "var(--bg-overlay)",
             display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: "12px",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 100,
+            padding: "16px",
           }}
         >
-          <div>
-            <h2
-              id={titleId}
+          <Dialog.Content
+            ref={dialogRef}
+            aria-modal="true"
+            {...(!description ? { "aria-describedby": undefined } : {})}
+            onOpenAutoFocus={(event) => {
+              const target = dialogRef.current?.querySelector<HTMLElement>(
+                "[autofocus], [data-autofocus]"
+              );
+              if (target) {
+                target.focus();
+                // Let Radix choose a fallback if the marked target cannot focus.
+                if (document.activeElement === target) event.preventDefault();
+              }
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (openerRef.current?.isConnected) openerRef.current.focus();
+            }}
+            style={{
+              width: "100%",
+              maxWidth,
+              maxHeight: "calc(100dvh - 32px)",
+              backgroundColor: "var(--bg-surface)",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "var(--radius-lg)",
+              boxShadow: "var(--shadow-lg)",
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+            }}
+          >
+            {/* Header */}
+            <div
               style={{
-                fontSize: "16px",
-                fontWeight: 600,
-                color: "var(--text-primary)",
-                margin: 0,
+                padding: "16px 20px",
+                flexShrink: 0,
+                borderBottom: "1px solid var(--border-subtle)",
+                display: "flex",
+                alignItems: "flex-start",
+                justifyContent: "space-between",
+                gap: "12px",
               }}
             >
-              {title}
-            </h2>
-            {description && (
-              <p
-                id={descId}
+              <div>
+                <Dialog.Title
+                  style={{
+                    fontSize: "16px",
+                    fontWeight: 600,
+                    color: "var(--text-primary)",
+                    margin: 0,
+                  }}
+                >
+                  {title}
+                </Dialog.Title>
+                {description && (
+                  <Dialog.Description
+                    style={{
+                      fontSize: "12px",
+                      color: "var(--text-secondary)",
+                      margin: "4px 0 0 0",
+                    }}
+                  >
+                    {description}
+                  </Dialog.Description>
+                )}
+              </div>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="Đóng hộp thoại"
+                  style={{
+                    padding: "6px",
+                    color: "var(--text-muted)",
+                    cursor: "pointer",
+                    borderRadius: "var(--radius-xs)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    background: "transparent",
+                    border: "none",
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </Dialog.Close>
+            </div>
+
+            {/* Body */}
+            <div style={{ padding: "20px", overflowY: "auto", minHeight: 0 }}>{children}</div>
+
+            {/* Footer */}
+            {footer && (
+              <div
                 style={{
-                  fontSize: "12px",
-                  color: "var(--text-secondary)",
-                  margin: "4px 0 0 0",
+                  padding: "12px 20px",
+                  flexShrink: 0,
+                  flexWrap: "wrap",
+                  backgroundColor: "var(--bg-subtle)",
+                  borderTop: "1px solid var(--border-subtle)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "flex-end",
+                  gap: "8px",
                 }}
               >
-                {description}
-              </p>
+                {footer}
+              </div>
             )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng hộp thoại"
-            style={{
-              padding: "6px",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              borderRadius: "var(--radius-xs)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              background: "transparent",
-              border: "none",
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Body */}
-        <div style={{ padding: "20px", overflowY: "auto", minHeight: 0 }}>{children}</div>
-
-        {/* Footer */}
-        {footer && (
-          <div
-            style={{
-              padding: "12px 20px",
-              flexShrink: 0,
-              flexWrap: "wrap",
-              backgroundColor: "var(--bg-subtle)",
-              borderTop: "1px solid var(--border-subtle)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "flex-end",
-              gap: "8px",
-            }}
-          >
-            {footer}
-          </div>
-        )}
-      </div>
-    </div>
+          </Dialog.Content>
+        </Dialog.Overlay>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 };
 

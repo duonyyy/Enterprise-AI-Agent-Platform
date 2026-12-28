@@ -1,9 +1,11 @@
 """Publication snapshot/ports. No framework or database dependencies."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
+from agent_contracts.knowledge_compaction import KnowledgeCompactionAnnotations
 from agent_contracts.knowledge_indexing import IndexArtifact, IndexPlan, IndexProof, Publication
 from platform_common.ingest_authority import SessionEvidence
 
@@ -37,6 +39,8 @@ class PublicationSnapshot:
     original: SourcePointer
     normalized: SourcePointer
     deletion_epoch: int = 0
+    compaction_annotations: Payload | None = None
+    published_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +55,11 @@ class RestoreSnapshot:
 class PublicationPort(Protocol):
     async def inspect(self, actor: Actor, version: UUID) -> PublicationSnapshot: ...
     async def publish(
-        self, snapshot: PublicationSnapshot, expected: int, evidence: SessionEvidence
+        self,
+        snapshot: PublicationSnapshot,
+        expected: int,
+        evidence: SessionEvidence,
+        annotations: KnowledgeCompactionAnnotations | None = None,
     ) -> Publication: ...
     async def inspect_restore(
         self, actor: Actor, document: UUID, expected: int

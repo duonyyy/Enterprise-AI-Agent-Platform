@@ -77,6 +77,12 @@ class RetrievalService(SourceReader):
         await self.sessions.verify(actor.session)
 
     async def source(self, actor: Actor, version: UUID, chunk: UUID) -> Payload:
+        result, _ = await self.source_snapshot(actor, version, chunk)
+        return result
+
+    async def source_snapshot(
+        self, actor: Actor, version: UUID, chunk: UUID
+    ) -> tuple[Payload, PublicationSnapshot]:
         await self._session(actor)
         snapshot = await self.repo.read(actor, version, self.binding)
         row = next((r for r in snapshot.chunks if r["id"] == str(chunk)), None)
@@ -89,7 +95,7 @@ class RetrievalService(SourceReader):
         if await self.repo.read(actor, version, self.binding) != snapshot:
             raise KnowledgeError("stale_version", 409)
         await self._session(actor)
-        return result
+        return result, snapshot
 
     async def _rank_version(
         self, actor: Actor, base: UUID, pin: Pin, vector: list[float], ranking: "SnapshotRanking"

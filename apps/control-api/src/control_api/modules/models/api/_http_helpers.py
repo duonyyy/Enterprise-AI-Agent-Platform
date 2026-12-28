@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
-from uuid import UUID
-
-from fastapi import HTTPException, Request, status
-from sqlalchemy.exc import SQLAlchemyError
 
 from control_api.core.errors import RepositoryUnavailableError
+from control_api.core.http_helpers import (
+    extract_correlation_ids,
+    parse_uuid_param,
+)
 from control_api.modules.models.models.errors import (
     ModelAccessDeniedError,
     ModelConfigConflictError,
@@ -16,27 +16,12 @@ from control_api.modules.models.models.errors import (
     ModelConfigNotFoundError,
     ModelConfigValidationError,
 )
+from fastapi import HTTPException, status
+from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger(__name__)
 
-
-def extract_correlation_ids(request: Request) -> tuple[str | None, str | None]:
-    request_id = request.headers.get("x-request-id")
-    trace_id = request.headers.get("x-trace-id") or request.headers.get("traceparent")
-    return request_id, trace_id
-
-
-def parse_uuid_param(param_value: str, param_name: str) -> UUID:
-    try:
-        return UUID(param_value)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "code": "invalid_identifier",
-                "message": f"Parameter '{param_name}' must be a valid UUID",
-            },
-        ) from exc
+__all__ = ["extract_correlation_ids", "parse_uuid_param", "translate_model_error"]
 
 
 def translate_model_error(exc: Exception) -> HTTPException:

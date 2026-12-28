@@ -63,12 +63,23 @@ export default function WorkspaceConsoleLayout({
   const [workspaceAbortController, setWorkspaceAbortController] = useState<AbortController>(
     () => new AbortController()
   );
+  const scopeController = useRef(workspaceAbortController);
+  const authRequest = useRef<AbortController | null>(null);
+  const actorRef = useRef<string | null>(null);
+  const invalidateScope = useCallback(() => {
+    authGenRef.current += 1;
+    authRequest.current?.abort();
+    scopeController.current.abort();
+    setCurrentUser(null);
+  }, []);
 
   // Authentication & Membership Bootstrap Guard (D4-A / Finding R08 / Step 03-D)
   const verifyWorkspaceAccess = useCallback(
     async (options?: { silent?: boolean }) => {
       const generation = ++authGenRef.current;
       const controller = new AbortController();
+      authRequest.current?.abort();
+      authRequest.current = controller;
       if (!options?.silent) {
         setLayoutStatus("loading");
       }
@@ -78,13 +89,13 @@ export default function WorkspaceConsoleLayout({
           return;
         }
         if (!user.workspaces || user.workspaces.length === 0) {
-          setCurrentUser(null);
+          invalidateScope();
           router.replace("/login?error=workspace_access_revoked");
           return;
         }
         const hasAccess = user.workspaces.some((w) => w.workspace_id === currentWorkspaceId);
         if (!hasAccess) {
-          setCurrentUser(null);
+          invalidateScope();
           const fallbackWid = user.workspaces[0]?.workspace_id;
           if (fallbackWid) {
             router.replace(`/w/${encodeURIComponent(fallbackWid)}/agents`);
@@ -93,6 +104,13 @@ export default function WorkspaceConsoleLayout({
           }
           return;
         }
+        if (scopeController.current.signal.aborted || (actorRef.current && actorRef.current !== user.user_id)) {
+          scopeController.current.abort();
+          const nextScope = new AbortController();
+          scopeController.current = nextScope;
+          setWorkspaceAbortController(nextScope);
+        }
+        actorRef.current = user.user_id;
         setCurrentUser(user);
         setLayoutStatus("authorized");
       };
@@ -111,22 +129,24 @@ export default function WorkspaceConsoleLayout({
             handleAuthorizedUser(refreshedUser);
           } catch {
             if (generation === authGenRef.current) {
-              setCurrentUser(null);
+              invalidateScope();
               router.replace(`/login?error=session_expired&return_to=${encodeURIComponent(pathname)}`);
             }
           }
         } else {
           // Infrastructure or authorization failure (503 / Network) - Fail closed and clear state immediately.
-          setCurrentUser(null);
+          invalidateScope();
           setLayoutStatus("service_error");
         }
       }
     },
-    [currentWorkspaceId, pathname, router]
+    [currentWorkspaceId, pathname, router, invalidateScope]
   );
 
   useEffect(() => {
     const controller = new AbortController();
+    scopeController.current.abort();
+    scopeController.current = controller;
     setWorkspaceAbortController((prev) => {
       prev.abort();
       return controller;
@@ -135,6 +155,7 @@ export default function WorkspaceConsoleLayout({
     void verifyWorkspaceAccess();
     return () => {
       authGenRef.current += 1;
+      authRequest.current?.abort();
       controller.abort();
     };
   }, [currentWorkspaceId, verifyWorkspaceAccess]);
@@ -147,7 +168,7 @@ export default function WorkspaceConsoleLayout({
         authChannel = new BroadcastChannel("enterprise_auth_channel");
         authChannel.onmessage = (event) => {
           if (event.data === "LOGOUT") {
-            setCurrentUser(null);
+            invalidateScope();
             router.replace("/login?logged_out=1");
           }
         };
@@ -158,7 +179,7 @@ export default function WorkspaceConsoleLayout({
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === "enterprise_auth_logout" && e.newValue) {
-        setCurrentUser(null);
+        invalidateScope();
         router.replace("/login?logged_out=1");
       }
     };
@@ -168,7 +189,7 @@ export default function WorkspaceConsoleLayout({
       authChannel?.close();
       window.removeEventListener("storage", handleStorage);
     };
-  }, [router]);
+  }, [router, invalidateScope]);
 
   // Periodic session refresh & visibility/focus authorization revalidation (D4-B / Step 03-D)
   useEffect(() => {
@@ -177,17 +198,20 @@ export default function WorkspaceConsoleLayout({
     const performRefresh = async (recheckMembership: boolean) => {
       if (isRefreshingRef.current) return;
       isRefreshingRef.current = true;
+      const refreshSignal = scopeController.current.signal;
       try {
-        await defaultApiClient.refreshSession();
+        await defaultApiClient.refreshSession(refreshSignal);
+        if (refreshSignal.aborted) return;
         if (recheckMembership) {
           await verifyWorkspaceAccess({ silent: true });
         }
       } catch (err: unknown) {
+        if (refreshSignal.aborted) return;
         if (err instanceof ApiClientError && err.status === 401) {
-          setCurrentUser(null);
+          invalidateScope();
           router.replace(`/login?error=session_expired&return_to=${encodeURIComponent(pathname)}`);
         } else if (recheckMembership) {
-          setCurrentUser(null);
+          invalidateScope();
           setLayoutStatus("service_error");
         }
       } finally {
@@ -215,12 +239,12 @@ export default function WorkspaceConsoleLayout({
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleWindowFocus);
     };
-  }, [layoutStatus, pathname, router, verifyWorkspaceAccess]);
+  }, [layoutStatus, pathname, router, verifyWorkspaceAccess, invalidateScope]);
 
   // Logout handler with 503 distinction (Finding C03 / D4-C)
   const handleLogout = async () => {
     broadcastLogout();
-    setCurrentUser(null);
+    invalidateScope();
     try {
       await defaultApiClient.logout();
       router.replace("/login?logged_out=1");
@@ -256,9 +280,7 @@ export default function WorkspaceConsoleLayout({
       return;
     }
     // Abort any in-flight workspace-scoped requests and invalidate pending generations before navigating.
-    authGenRef.current += 1;
-    workspaceAbortController.abort();
-    setCurrentUser(null);
+    invalidateScope();
     setLayoutStatus("loading");
     router.push(resolveSafeSwitchTarget(pathname, newWorkspaceId));
   };

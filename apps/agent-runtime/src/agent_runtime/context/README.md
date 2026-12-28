@@ -1,10 +1,95 @@
-# `context/` — Tam giác độ tin cậy (Circuit Breaker, Fallback Ladder & Semantic Cache)
+# `context/` — Pure Context Planner và các helper reliability hiện có
 
-> **Trạng thái:** `PARTIAL` (Tam giác độ tin cậy đã triển khai; việc lắp ráp ngữ cảnh prompt giới hạn và tính toán ngân sách token cho LLM hiện chưa có)  
+> **Trạng thái** R1-C và R2 có đường chạy riêng trong Runtime. R1-C mặc định bật cho route text đủ điều kiện. R2 mặc định tắt.
 > **Mã nguồn đã rà soát:** [`context/circuit_breaker.py`](circuit_breaker.py), [`context/fallback_ladder.py`](fallback_ladder.py), [`context/semantic_cache.py`](semantic_cache.py), [`context/__init__.py`](__init__.py)  
 > **Tài liệu SPEC liên quan:** [`SPEC-MEMORY-001.md`](../../../../../docs/04-module-specs/memory/SPEC-MEMORY-001.md), [`FINOPS_GPU_CALCULATOR.md`](../../../../../docs/08-operations/FINOPS_GPU_CALCULATOR.md)
 
 ---
+
+## Chạy R1 và R2 bằng Qwen local
+
+Từ thư mục gốc, dùng PowerShell 7 với Docker Desktop, môi trường Python `.venv`,
+image MinIO theo CONTRIBUTING và Ollama đã có đúng `qwen2.5:3b` theo digest
+trong [fixture](../../../../../tests/helpers/qwen_context.py).
+
+```powershell
+pwsh -NoProfile -File scripts/acceptance/local-qwen-context.ps1
+```
+
+Script dùng Ollama tại `127.0.0.1:11537`, tự khởi động nếu cần và chỉ dừng
+tiến trình do script mở. Ba ca dùng PostgreSQL, Redis, MinIO có versioning và dữ liệu
+thử cô lập. Script không tải model, sửa `.env` hay cấu hình workspace Studio.
+Worker đọc input từ MinIO, chạy LangGraph, gọi Qwen qua Model Gateway theo
+giao thức OpenAI và ghi kết quả. Hai lượt sinh phải hoàn tất và mỗi lượt có đúng
+một reservation đã quyết toán. Ca thứ ba dùng cùng nguồn R2 nhưng giảm cửa sổ
+từ 4.900 xuống 4.400 token. Worker phải ghi `context_budget_exceeded` vào run
+và dừng trước khi đặt ngân sách hay gọi model.
+
+- **R1-C** dùng `TextContextRoutes` cho câu hỏi một lượt. Policy, chỉ dẫn Agent và
+  input đều bắt buộc. Planner thuần còn hỗ trợ chọn nguyên nhóm optional.
+- **R2** dùng `KnowledgeCompaction` cho Document QA. Bài chạy cấp ba đoạn thử
+  qua reader kiểm soát, giữ nguyên hai đoạn cuối và chỉ cho trích một vùng ở
+  đoạn đầu. Trước khi gửi, bài chạy kiểm checkpoint đã kích hoạt, nội dung
+  trích nguyên văn và ID của cả ba nguồn. Ledger hiện ghi câu hỏi làm mục tiêu.
+  Ràng buộc, lỗi và bước tiếp theo trong ví dụ nằm trong vùng nguồn đã đánh dấu.
+  Chưa có luồng tự nhận dạng các thông tin này trong lịch sử chat.
+- Số trước và sau nén là cận trên UTF-8 của toàn request. Số input/output
+  do Qwen báo riêng. Profile local chỉ dùng với template và tokenizer đã ghim.
+  Thử nghiệm này chưa kiểm upload, E5, tìm kiếm thực hay giao diện Studio.
+
+Khi tắt kích hoạt mới bằng `RUN_KNOWLEDGE_COMPACTION_ENABLED=false`, vẫn
+giữ reader, khóa cũ và route đã ghim cho những run có artifact đang hoạt động.
+
+## MC-CORE-001 R1-B — ContextPlanner thuần
+
+Luồng thư viện nội bộ:
+
+```python
+from agent_runtime.context.planning.boundary import snapshot_from_dto, to_contract
+from agent_runtime.context.planning.planner import ContextPlanner
+
+snapshot = snapshot_from_dto(request_dto)  # R1-A DTO, trusted backend-resolved sources
+outcome = ContextPlanner().plan(snapshot, local_renderer_counter)
+contract = to_contract(outcome)  # ContextBuildResult hoặc ContextBuildError v1.0
+```
+
+Phần R1-B nằm gọn trong ba file chính của `planning/`:
+
+```text
+planning/
+├── models.py    # Kiểu bất biến, port counter và lỗi
+├── planner.py   # Validate, tính budget, chọn nhóm
+└── boundary.py  # Chuyển DTO R1-A ↔ domain
+```
+
+`planning/boundary.py` tái kiểm cấu trúc DTO và copy sang dataclasses frozen/slots cùng tuple;
+không giữ alias đến các list trong DTO. R1-A validation/resource loading nằm tại
+boundary, bên ngoài `ContextPlanner.plan`. Structural errors tại ingress vẫn là
+Pydantic ValidationError; không tạo request UUID giả cho payload sai. Planner trả
+`ContextFailure` cho semantic/budget/counting failures của snapshot hợp lệ cấu trúc.
+
+`planning/planner.py` chứa các hàm kiểm ID/order, group, completed call/result pairing,
+C-11 UTF-8 byte caps, allowance và provenance của measurement. `ContextPlanner` đo
+toàn bộ mandatory candidate, thử optional groups theo `(priority, first_order)`,
+giữ thứ tự render gốc và không cắt text. `planning/models.py` chứa immutable domain
+values, port counter và lỗi; result/error không giữ prompt text.
+
+Core nhận các cặp tool call/result tuần tự: mỗi call phải có result đúng ref/group
+trước call tiếp theo. Dữ liệu không mang tool-call ref có thể xen giữa một cặp;
+parallel/overlapping calls bị từ chối trước counter vì cần protocol riêng ở bước sau.
+
+`models.LocalRendererCounter` phải render/count toàn bộ candidate, gồm declarations,
+wrappers và output settings, hoàn toàn local/deterministic. Chưa có production
+adapter/tokenizer trong R1-B. Adapter dùng `None` hoặc `CounterUnsupportedError` khi
+không đo an toàn được; planner không retry. Unexpected programming exceptions vẫn
+propagate, không bị đổi thành một plan thành công. Test counters chỉ ở fixtures.
+
+Scope/provenance không tự cấp quyền; profile label và measurement basis không chứng
+minh provider qualification. `test_exact` chỉ cho profile test. Profile test không
+được dùng để gọi production. Runtime kiểm quyền và Gateway kiểm lại ngân sách
+trước khi gửi. Planner thuần không tự gọi Tool, cache hoặc memory.
+
+Kiểm thư viện: `uv run --locked pytest -q tests/unit/context tests/contract/context/test_planning.py`.
 
 ## 1. Mục đích
 
@@ -36,7 +121,7 @@ Package `context/` hiện chứa **Tam giác độ tin cậy** (Reliability Tria
 | Thang dự phòng 5 tầng (Fallback Ladder) | `IMPLEMENTED` | [`context/fallback_ladder.py::FallbackLadder`](fallback_ladder.py#L14) |
 | Kiểm soát chất lượng đầu ra | `IMPLEMENTED` | [`context/fallback_ladder.py::FallbackLadder`](fallback_ladder.py#L33) |
 | Bộ đệm vector ngữ nghĩa (Semantic Cache) | `IMPLEMENTED` | [`context/semantic_cache.py::SemanticVectorCache`](semantic_cache.py#L12) |
-| Lắp ráp ngữ cảnh prompt & Quản lý Token | `NOT_IMPLEMENTED` | Chức năng theo đặc tả SPEC về nén tin nhắn/ngân sách token chưa có |
+| Chọn context trong ngân sách token | `PURE_CORE` | `ContextPlanner` và port local counter; không rendering/provider integration hoặc compaction |
 
 ---
 
@@ -126,7 +211,7 @@ flowchart TD
 ### Các lệnh kiểm thử thực tế đã xác minh
 ```powershell
 # Chạy bộ test hợp đồng Tam giác độ tin cậy
-python -m pytest tests/contract/test_reliability_triangle.py -v
+python -m pytest tests/contract/platform/test_cache_circuit_and_fallback.py -v
 ```
 *Bằng chứng thực tế*: **4 passed in 0.14s**.
 
@@ -134,7 +219,7 @@ python -m pytest tests/contract/test_reliability_triangle.py -v
 
 ## 11. Các khoảng trống kỹ thuật & Nợ kỹ thuật (Known Gaps / Technical Debt)
 
-- `ARCHITECTURE_GAP`: Theo đặc tả `SPEC-MEMORY-001`, module `context/` phải chịu trách nhiệm chọn lọc tin nhắn, tính toán ngân sách token và lắp ráp cửa sổ ngữ cảnh (context window). Tuy nhiên, hiện tại module này lại chứa các thành phần phục hồi hạ tầng. Logic lắp ráp ngữ cảnh prompt thực tế đang bị thiếu.
+- `INTEGRATION_GAP`: Cần kiểm chứng từng profile và nguồn Knowledge khi triển khai ngoài môi trường thử. Các helper reliability dưới đây không được planner dùng làm fallback hoặc bộ nhớ chuẩn.
 - `CODE_GAP`: `SemanticVectorCache` chưa phân vùng các mục lưu đệm theo `tenant_id` và `workspace_id`.
 - `CODE_GAP`: Phương thức `SemanticVectorCache._text_to_vector` sử dụng đếm tần suất từ đơn giản thay vì mô hình dense embeddings đa ngôn ngữ.
 

@@ -11,7 +11,10 @@ Prepare exact existing E5 tokenizer assets (no weights), then build:
 docker --context desktop-linux build -t eap-c2-text:qualified infra/knowledge-text
 ```
 
-Generated `code/` and `assets/` stay ignored. The reviewed workspace dependency
+Generated `code/`, `assets/` and `build_runtime.py` stay ignored. The builder is
+copied from `infra/parser-runtime/build_runtime.py`; edit that source and rerun
+context preparation before every build. Office preparation reuses this copy.
+The reviewed workspace dependency
 versions/wheel hashes are in requirements.lock. Build-only Transformers5.10.2
 initializes the exact full backend, recorded with original three asset hashes,
 tokenizers0.22.2 and derived backend hash. Runtime restores that complete state;

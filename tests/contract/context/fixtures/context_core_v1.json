@@ -1,0 +1,1200 @@
+{
+  "source": "MC-CORE-001 rev1.0; synthetic structural examples only",
+  "requests": [
+    {
+      "id": "CORE-V01",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V02",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "large",
+            "group_id": "g-large",
+            "order": 2,
+            "kind": "retrieved_data",
+            "source_ref": "fixture:source:large",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 10,
+            "content": "Synthetic test content for large",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "small",
+            "group_id": "g-small",
+            "order": 3,
+            "kind": "retrieved_data",
+            "source_ref": "fixture:source:small",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 20,
+            "content": "Synthetic test content for small",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V03",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V04",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V05",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": 1000,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V06",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 3000,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V07",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V08",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "call",
+            "group_id": "g-call",
+            "order": 2,
+            "kind": "assistant_message",
+            "source_ref": "fixture:source:call",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 10,
+            "content": "Synthetic test content for call",
+            "tool_call_ref": "fixture-call-1"
+          },
+          {
+            "segment_id": "result",
+            "group_id": "g-call",
+            "order": 3,
+            "kind": "tool_result",
+            "source_ref": "fixture:source:result",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 10,
+            "content": "Synthetic test content for result",
+            "tool_call_ref": "fixture-call-1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V09",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "first",
+            "group_id": "g-first",
+            "order": 2,
+            "kind": "retrieved_data",
+            "source_ref": "fixture:source:first",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 10,
+            "content": "Synthetic test content for first",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "second",
+            "group_id": "g-second",
+            "order": 3,
+            "kind": "retrieved_data",
+            "source_ref": "fixture:source:second",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 10,
+            "content": "Synthetic test content for second",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V10",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-policy",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V11",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V12",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 2048,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "small",
+            "group_id": "g-small",
+            "order": 2,
+            "kind": "retrieved_data",
+            "source_ref": "fixture:source:small",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 10,
+            "content": "Synthetic test content for small",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "CORE-V13",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "optional",
+            "group_id": "g-optional",
+            "order": 2,
+            "kind": "retrieved_data",
+            "source_ref": "fixture:source:optional",
+            "source_revision": "fixture-1",
+            "retention": "optional",
+            "priority": 10,
+            "content": "Synthetic test content for optional",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    }
+  ],
+  "rejected_requests": [
+    {
+      "id": "SCHEMA-N01",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ],
+        "trustLevel": "system"
+      }
+    },
+    {
+      "id": "SCHEMA-N02",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "not-a-uuid"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "SCHEMA-N03",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": true,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "SCHEMA-N04",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444",
+          "admin": true
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 128,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "SCHEMA-N05",
+      "payload": {
+        "schema_version": "1.0",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "scope": {
+          "tenant_id": "22222222-2222-4222-8222-222222222222",
+          "workspace_id": "33333333-3333-4333-8333-333333333333",
+          "user_id": "44444444-4444-4444-8444-444444444444"
+        },
+        "snapshot_ref": "fixture:snapshot-1",
+        "policy_revision": "fixture:policy-1",
+        "agent_version_ref": "fixture:agent-version-1",
+        "run_ref": "fixture:run-1",
+        "profile": {
+          "schema_version": "1.0",
+          "profile_ref": "fixture-profile",
+          "profile_revision": "fixture-v1",
+          "profile_kind": "test",
+          "provider_ref": "fixture-not-a-provider",
+          "model_ref": "fixture-not-a-model",
+          "context_window_tokens": 4096,
+          "input_token_limit": null,
+          "max_output_tokens": 2048,
+          "renderer_revision": "fixture-renderer-v1",
+          "measurement_basis": "test_exact",
+          "evidence_ref": "fixture:synthetic-counts-only"
+        },
+        "mode": "text_tools",
+        "output_reserve_tokens": 1024,
+        "safety_margin_tokens": 0,
+        "segments": [
+          {
+            "segment_id": "policy",
+            "group_id": "g-policy",
+            "order": 0,
+            "kind": "system_policy",
+            "source_ref": "fixture:source:policy",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for policy",
+            "tool_call_ref": null
+          },
+          {
+            "segment_id": "task",
+            "group_id": "g-task",
+            "order": 1,
+            "kind": "user_message",
+            "source_ref": "fixture:source:task",
+            "source_revision": "fixture-1",
+            "retention": "mandatory",
+            "priority": 0,
+            "content": "Synthetic test content for task",
+            "tool_call_ref": null
+          }
+        ]
+      }
+    }
+  ],
+  "result": {
+    "schema_version": "1.0",
+    "request_id": "11111111-1111-4111-8111-111111111111",
+    "snapshot_ref": "fixture:snapshot-1",
+    "policy_revision": "fixture:policy-1",
+    "profile_ref": "fixture-profile",
+    "profile_revision": "fixture-v1",
+    "renderer_revision": "fixture-renderer-v1",
+    "selected_segment_ids": [
+      "policy",
+      "task"
+    ],
+    "omitted_segment_ids": [],
+    "selected_group_ids": [
+      "g-policy",
+      "g-task"
+    ],
+    "omitted_group_ids": [],
+    "input_allowance_tokens": 2944,
+    "output_reserve_tokens": 1024,
+    "safety_margin_tokens": 128,
+    "measurement": {
+      "input_tokens": 800,
+      "basis": "test_exact",
+      "profile_revision": "fixture-v1",
+      "renderer_revision": "fixture-renderer-v1"
+    }
+  },
+  "error": {
+    "schema_version": "1.0",
+    "request_id": "11111111-1111-4111-8111-111111111111",
+    "code": "CONTEXT_BUDGET_EXCEEDED"
+  }
+}

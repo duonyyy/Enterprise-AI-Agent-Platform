@@ -19,8 +19,19 @@ class CanonicalSchemaBuildHook(BuildHookInterface):
             "knowledge-api",
             "knowledge-processing",
             "knowledge-indexing",
+            "knowledge-compaction-annotations",
+            "knowledge-compaction-receipt",
             "knowledge-publication-cloud-event",
             "knowledge-retrieval",
+            "model-context-profile",
+            "context-build-request",
+            "context-build-result",
+            "context-build-error",
+            "compaction-candidate",
+            "compaction-outcome",
+            "compaction-request",
+            "context-compaction-state",
+            "extractive-summary",
         ):
             relative = Path("agent_contracts/schemas") / (name + ".v1.schema.json")
             canonical = (project / "../../../contracts/jsonschema" / relative.name).resolve()
@@ -32,6 +43,7 @@ class CanonicalSchemaBuildHook(BuildHookInterface):
             includes[str(source)] = destination.as_posix()
         for filename in (
             "execution-state.v2.schema.json",
+            "execution-state.v3.schema.json",
             "run-result.v2.schema.json",
             "document-qa.v1.schema.json",
         ):

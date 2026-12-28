@@ -46,6 +46,22 @@ class _ObjectReadLimitExceeded(RunDataValidationError):
     """Internal signal: an existing object's bytes exceed the bounded read."""
 
 
+def _is_object_version(value: str) -> bool:
+    # S3 version IDs are opaque. The literal "null" is not a pinned version.
+    return (
+        1 <= len(value) <= 1024
+        and value != "null"
+        and all("!" <= character <= "~" for character in value)
+    )
+
+
+def _response_version(response: httpx.Response) -> str:
+    version = response.headers.get("x-amz-version-id", "")
+    if not _is_object_version(version):
+        raise RunDataStorageUnavailableError("Storage did not return a concrete object version")
+    return version
+
+
 def _sign_s3_v4_headers(
     *,
     method: str,
@@ -364,6 +380,61 @@ class S3SigV4ObjectStore:
             content_type=content_type,
         )
 
+    async def create_versioned_object(
+        self,
+        *,
+        key: str,
+        data: bytes,
+        expected_sha256: str,
+    ) -> str:
+        """Conditionally create bytes in our versioned bucket and verify the exact version.
+
+        A conflict or missing ACK is for the caller to reconcile by key. Retrying
+        with new ciphertext cannot prove plaintext idempotency.
+        """
+        if hashlib.sha256(data).hexdigest() != expected_sha256:
+            raise RunDataIntegrityError("Input bytes do not match expected SHA-256 before upload")
+        bucket, key = _validate_bucket_and_key(self._bucket, key)
+        if await self.bucket_versioning() != "Enabled":
+            raise RunDataStorageUnavailableError(
+                "Object creation requires enabled bucket versioning"
+            )
+        response = await self._request(
+            "PUT",
+            bucket,
+            key,
+            payload=data,
+            content_type="application/octet-stream",
+            if_none_match="*",
+        )
+        if response.status_code in (409, 412):
+            raise RunDataConflictError("Conditional object creation did not succeed")
+        if response.status_code not in (200, 201):
+            raise RunDataStorageUnavailableError(
+                f"Object storage PUT failed with status {response.status_code}"
+            )
+        version = _response_version(response)
+        await self.get_verified_object(
+            bucket=bucket,
+            key=key,
+            version_id=version,
+            expected_sha256=expected_sha256,
+            expected_size_bytes=len(data),
+            max_bytes=len(data),
+        )
+        return version
+
+    async def current_object_version(self, *, key: str) -> str | None:
+        """Locate a concrete version for reconciliation without returning its contents."""
+        response = await self._request("HEAD", self._bucket, key)
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise RunDataStorageUnavailableError(
+                f"Object storage HEAD failed with status {response.status_code}"
+            )
+        return _response_version(response)
+
     async def get_verified_object(
         self,
         *,
@@ -372,8 +443,11 @@ class S3SigV4ObjectStore:
         expected_sha256: str | None = None,
         expected_size_bytes: int | None = None,
         max_bytes: int | None = None,
+        version_id: str | None = None,
     ) -> bytes:
         """Retry one interrupted GET, within one overall read budget; never retry PUT."""
+        if version_id is not None and not _is_object_version(version_id):
+            raise RunDataValidationError("Invalid exact object version")
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 for attempt in range(2):
@@ -384,6 +458,7 @@ class S3SigV4ObjectStore:
                             expected_sha256=expected_sha256,
                             expected_size_bytes=expected_size_bytes,
                             max_bytes=max_bytes,
+                            version_id=version_id,
                         )
                     except httpx.RemoteProtocolError as exc:
                         if attempt == 1:
@@ -400,10 +475,16 @@ class S3SigV4ObjectStore:
         expected_sha256: str | None = None,
         expected_size_bytes: int | None = None,
         max_bytes: int | None = None,
+        version_id: str | None = None,
     ) -> bytes:
         clean_bucket, clean_key = _validate_bucket_and_key(bucket, key)
         client = self._ensure_ready()
         uri_path = self._uri_path(clean_bucket, clean_key)
+        query = (
+            ""
+            if version_id is None
+            else urlencode({"versionId": version_id}, quote_via=quote, safe="~")
+        )
         headers = _sign_s3_v4_headers(
             method="GET",
             host=self._host,
@@ -412,6 +493,7 @@ class S3SigV4ObjectStore:
             access_key=self._access_key,
             secret_key=self._secret_key,
             region=self._region,
+            canonical_query=query,
         )
         chunks: list[bytes] = []
         total_bytes = 0
@@ -419,7 +501,7 @@ class S3SigV4ObjectStore:
         try:
             async with client.stream(
                 "GET",
-                f"{self._endpoint}{uri_path}",
+                f"{self._endpoint}{uri_path}" + (f"?{query}" if query else ""),
                 headers=headers,
             ) as resp:
                 if resp.status_code == 404:
@@ -428,6 +510,8 @@ class S3SigV4ObjectStore:
                     raise RunDataStorageUnavailableError(
                         f"Object storage GET failed with status {resp.status_code}"
                     )
+                if version_id is not None and _response_version(resp) != version_id:
+                    raise RunDataIntegrityError("Stored object version mismatch")
 
                 content_len_raw = resp.headers.get("content-length")
                 if (
@@ -518,6 +602,10 @@ class S3SigV4ObjectStore:
             raise RunDataStorageUnavailableError("Knowledge inventory unavailable") from error
 
     async def knowledge_bucket_versioning(self) -> str:
+        return await self.bucket_versioning()
+
+    async def bucket_versioning(self) -> str:
+        """Inspect the versioning state of the configured bucket."""
         root = await self._knowledge_inventory({"versioning": ""})
         if root.tag.rsplit("}", 1)[-1] != "VersioningConfiguration":
             raise RunDataStorageUnavailableError("Knowledge versioning response invalid")

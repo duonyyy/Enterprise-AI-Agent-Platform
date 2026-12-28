@@ -18,4 +18,4 @@ Composition hiện nhận adapter `openai-chat` và `e5`. Tên provider trong co
 
 Attempt đã dispatch có outcome mơ hồ phải được đối soát theo receipt/lease/fence; không retry mù. Worker nối gateway với response store và session factory qua [execution_api.py](../execution_api.py).
 
-Contract tests: `tests/contract/test_model_gateway_adapters.py`, `test_model_gateway_resilience_policy.py`, `test_model_gateway_review_regressions.py`. Integration pipeline/security, outage và live provider có gate riêng. Xem [README runtime](../README.md) và CONTRIBUTING; không suy kết quả live từ unit test hoặc provider giả lập trong fixture.
+Contract tests nằm trong `tests/contract/model_gateway/`, gồm HTTP adapter, resilience policy và provider boundaries. Integration pipeline, cách ly tenant, outage và live provider nằm trong `tests/integration/model_gateway/`. Xem [README runtime](../README.md) và CONTRIBUTING để biết điều kiện chạy từng nhóm.

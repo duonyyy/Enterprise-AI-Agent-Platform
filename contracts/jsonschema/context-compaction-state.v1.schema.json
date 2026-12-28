@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/context-compaction-state.v1.schema.json",
+  "title": "context-compaction-state",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "context_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "active_artifact": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "object_version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "candidate_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "object_ref",
+            "object_version",
+            "candidate_digest",
+            "expires_at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "activation_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16
+    },
+    "activation_receipts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          },
+          "candidate_digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "context_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "artifact": {
+            "type": "object",
+            "properties": {
+              "object_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "object_version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "candidate_digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "object_ref",
+              "object_version",
+              "candidate_digest",
+              "expires_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "request_id",
+          "candidate_digest",
+          "context_revision",
+          "artifact"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 16,
+      "uniqueItems": true
+    },
+    "attempt_receipts": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          },
+          "snapshot_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "input_digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "request_id",
+          "snapshot_ref",
+          "input_digest"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "context_revision",
+    "active_artifact",
+    "activation_count",
+    "activation_receipts",
+    "attempt_receipts"
+  ],
+  "additionalProperties": false
+}

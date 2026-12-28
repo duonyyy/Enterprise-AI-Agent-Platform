@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from uuid import UUID
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,7 +27,6 @@ class RuntimeSettings(BaseSettings):
     model_gateway_config_path: str = ""
     model_gateway_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
     model_gateway_allow_local_endpoints: bool = False
-    model_gateway_gemini_local_enabled: bool = False
     e5_model_snapshot: str = ""
     qdrant_health_url: str = ""
     dependency_timeout_seconds: float = 1.0
@@ -60,7 +60,14 @@ class RuntimeSettings(BaseSettings):
     run_execution_key: str = ""
     run_execution_key_id: str = "key-exec-v1"
     run_worker_execution_enabled: bool = False
+    run_r1c_agent_version_id: UUID | None = None
+    run_r1c_model_config_id: UUID | None = None
+    run_r1c_tokenizer_dir: str = ""
+    run_context_enabled: bool = True
     run_knowledge_enabled: bool = False
+    run_knowledge_compaction_enabled: bool = False
+    run_knowledge_compaction_key_id: str = "v1"
+    run_knowledge_compaction_previous_key_ids: tuple[str, ...] = ()
     knowledge_qdrant_url: str = ""
     knowledge_qdrant_api_key: str = ""
     run_execution_max_wall_time_seconds: int = Field(default=180, ge=1, le=900)
