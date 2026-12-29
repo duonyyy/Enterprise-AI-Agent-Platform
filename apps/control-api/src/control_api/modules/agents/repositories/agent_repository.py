@@ -592,7 +592,11 @@ class AgentRepository:
                             "SELECT config FROM integration.connections WHERE tenant_id=:tenant "
                             "AND workspace_id=:workspace AND id=:connection AND kind='http' AND status='active'"
                             + (" FOR SHARE" if for_share else "")
-                        ),dict(tenant=tenant_id,workspace=workspace_id,connection=connection_id))).scalar_one_or_none()
+                        ), {
+                            "tenant": tenant_id,
+                            "workspace": workspace_id,
+                            "connection": connection_id,
+                        })).scalar_one_or_none()
                         if not current or current!={k:v for k,v in target.items() if k not in {"connectionId","method","path"}}:
                             raise ValueError("Connection changed")
                     check_version(dict(row),target)

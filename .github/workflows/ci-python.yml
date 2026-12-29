@@ -111,8 +111,37 @@ jobs:
         run: |
           uv run python -B scripts/validate_database_schema.py
 
-  contract-and-unit-tests:
-    name: Contract & Unit Test Suite
+  python-quality:
+    name: Python lint and type checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Check changed Python lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          uv run --no-project --with ruff==0.17.3 --with mypy==2.4.1 python -B scripts/check_python_changes.py
+
+  source-security:
+    name: Source and dependency security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/scan-source
+
+  quick-tests:
+    name: Contract and core tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs: [changes, static-analysis]
@@ -125,7 +154,6 @@ jobs:
           exit 1
       - uses: actions/checkout@v4
 
-      # Agent integration tests also execute the real Studio TypeScript handlers.
       - uses: pnpm/action-setup@v4
         with:
           version: 10.18.3
@@ -180,6 +208,80 @@ jobs:
         run: |
           uv run --all-packages --extra text-processing pytest tests/contract/ tests/security/ tests/unit/ apps/control-api/tests apps/agent-runtime/tests apps/jobs-worker/tests -v --junitxml=artifacts/evidence/ci-quick-tests.xml
 
+      - name: Retain core test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-test-results
+          path: |
+            artifacts/evidence/ci-quick-tests.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  minio-image:
+    name: Build shared MinIO image
+    needs: changes
+    if: needs.changes.outputs.integration == 'true' || needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      image_id: ${{ steps.image.outputs.image-id }}
+      attempt: ${{ steps.export.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: image
+        uses: ./.github/actions/build-minio
+      - id: export
+        run: |
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          docker save -o "$RUNNER_TEMP/minio.tar" enterprise-agent-platform-minio:2025-10-15
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-minio-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/minio.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  integration-tests:
+    name: Selected integration tests
+    needs: [changes, static-analysis, minio-image]
+    if: needs.changes.outputs.integration == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # Agent integration tests execute real Studio TypeScript handlers.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Install locked Studio test dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked development dependencies
+        run: uv sync --all-packages --locked --group dev --extra text-processing
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-minio-${{ github.run_id }}-${{ needs.minio-image.outputs.attempt }}
+          path: ${{ runner.temp }}/ci-minio
+      - name: Verify shared MinIO image
+        env:
+          EXPECTED_ID: ${{ needs.minio-image.outputs.image_id }}
+        run: |
+          [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker load --input "$RUNNER_TEMP/ci-minio/minio.tar"
+          test "$(docker image inspect --format '{{.Id}}' enterprise-agent-platform-minio:2025-10-15)" = "$EXPECTED_ID"
+
       - name: Prepare isolated integration test images
         if: needs.changes.outputs.integration == 'true'
         run: |
@@ -190,7 +292,6 @@ jobs:
             sleep 1
           done
           docker exec ci-integration-redis redis-cli ping | grep -q PONG
-          docker build -t enterprise-agent-platform-minio:2025-10-15 infra/minio
 
       - name: Run affected integration tests
         if: needs.changes.outputs.integration == 'true'
@@ -237,12 +338,39 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pr-test-results
-          path: |
-            artifacts/evidence/ci-quick-tests.xml
-            artifacts/evidence/ci-integration-tests.xml
+          name: pr-integration-results
+          path: artifacts/evidence/ci-integration-tests.xml
           if-no-files-found: error
           retention-days: 7
+
+  contract-and-unit-tests:
+    name: Contract & Unit Test Suite
+    needs: [changes, static-analysis, quick-tests, integration-tests, minio-image, python-quality, source-security]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every selected suite and its prerequisites
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          selected = jobs["changes"]["outputs"]
+          expected = dict.fromkeys(
+              ("changes", "static-analysis", "quick-tests", "python-quality", "source-security"),
+              "success",
+          )
+          for key in ("integration", "docker"):
+              if selected.get(key) not in ("true", "false"):
+                  raise SystemExit(f"Invalid selection for {key}")
+          expected["integration-tests"] = "success" if selected["integration"] == "true" else "skipped"
+          needs_image = "true" in (selected["integration"], selected["docker"])
+          expected["minio-image"] = "success" if needs_image else "skipped"
+          for job, status in expected.items():
+              if jobs[job]["result"] != status:
+                  raise SystemExit(f"{job} expected {status}, got {jobs[job]['result']}")
+          PY
 
   web-build:
     name: Studio Web Build
@@ -268,16 +396,31 @@ jobs:
 
   docker-compose-gate:
     name: Docker Deployment Spec Gate
-    needs: changes
-    if: needs.changes.outputs.docker == 'true'
+    needs: [changes, minio-image]
+    if: ${{ !cancelled() && needs.changes.outputs.docker == 'true' }}
     runs-on: ubuntu-24.04
     steps:
+      - name: Require the shared image for deployment validation
+        if: needs.minio-image.result != 'success'
+        run: exit 1
       - uses: actions/checkout@v4
 
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
           enable-cache: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-minio-${{ github.run_id }}-${{ needs.minio-image.outputs.attempt }}
+          path: ${{ runner.temp }}/ci-minio
+      - name: Verify shared MinIO image
+        env:
+          EXPECTED_ID: ${{ needs.minio-image.outputs.image_id }}
+        run: |
+          [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker load --input "$RUNNER_TEMP/ci-minio/minio.tar"
+          test "$(docker image inspect --format '{{.Id}}' enterprise-agent-platform-minio:2025-10-15)" = "$EXPECTED_ID"
 
       - name: Generate transactional PostgreSQL bootstrap
         run: |
@@ -298,4 +441,5 @@ jobs:
         run: |
           mkdir -p models
           docker compose -f infra/compose/docker-compose.dev.yml config --quiet
-          docker compose -f infra/compose/docker-compose.dev.yml build minio control-api agent-runtime jobs-worker
+          docker compose -p enterprise-ci-image-check -f infra/compose/docker-compose.dev.yml build control-api agent-runtime jobs-worker
+      - uses: ./.github/actions/scan-images

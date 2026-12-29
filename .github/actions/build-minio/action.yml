@@ -1,0 +1,22 @@
+name: Build pinned MinIO fixture
+description: Build MinIO and mc from the reviewed source revisions using shared BuildKit layers
+outputs:
+  image-id:
+    description: Docker config digest of the loaded local image
+    value: ${{ steps.identity.outputs.id }}
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@v3
+    - uses: docker/build-push-action@v6
+      with:
+        context: infra/minio
+        load: true
+        tags: enterprise-agent-platform-minio:2025-10-15
+        cache-from: type=gha,scope=ci-minio-linux-amd64
+        cache-to: type=gha,scope=ci-minio-linux-amd64,mode=max,ignore-error=true
+    - id: identity
+      shell: bash
+      run: |
+        id=$(docker image inspect --format '{{.Id}}' enterprise-agent-platform-minio:2025-10-15)
+        echo "id=$id" >> "$GITHUB_OUTPUT"

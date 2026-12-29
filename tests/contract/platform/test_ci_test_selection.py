@@ -10,6 +10,7 @@ import sys
 import pytest
 import yaml
 
+from scripts.check_python_changes import changed_ranges
 from scripts.select_ci_tests import (
     INTEGRATION,
     MANUAL_TESTS,
@@ -256,7 +257,7 @@ def test_pr_always_runs_fast_suites_and_selected_integration_without_ocr_resourc
     config = workflow("ci-python.yml")
     assert config["env"]["HF_HUB_OFFLINE"] == "1"
     assert config["env"]["RUN_LIVE_MODEL_TESTS"] == "0"
-    job = config["jobs"]["contract-and-unit-tests"]
+    job = config["jobs"]["quick-tests"]
     assert job["if"] == "${{ !cancelled() }}"
     guard = job["steps"][0]
     assert "needs.changes.result" in guard["if"] and "exit 1" in guard["run"]
@@ -271,11 +272,84 @@ def test_pr_always_runs_fast_suites_and_selected_integration_without_ocr_resourc
     ):
         assert directory in fast["run"]
     assert "tests/integration/" not in fast["run"]
-    selected = steps["Run affected integration tests"]
+    integration = config["jobs"]["integration-tests"]
+    assert "quick-tests" not in integration["needs"]
+    assert "integration-tests" not in job["needs"]
+    selected = next(
+        step
+        for step in integration["steps"]
+        if step.get("name") == "Run affected integration tests"
+    )
+    assert selected["env"]["SELECTED_INTEGRATION_TESTS"] == (
+        "${{ needs.changes.outputs.integration_tests }}"
+    )
     assert selected["if"] == "needs.changes.outputs.integration == 'true'"
     assert "check=True" in selected["run"] and "allowed" in selected["run"]
     assert "prepare_knowledge_ci.py" not in json.dumps(config)
     assert config["jobs"]["changes"]["steps"][0]["with"]["fetch-depth"] == "0"
+
+
+@pytest.mark.parametrize("integration", ["true", "false"])
+@pytest.mark.parametrize("docker", ["true", "false"])
+def test_required_check_rejects_failed_or_unexpected_skips(integration, docker, monkeypatch):
+    jobs = workflow("ci-python.yml")["jobs"]
+    gate = jobs["contract-and-unit-tests"]
+    assert gate["name"] == "Contract & Unit Test Suite"
+    assert gate["if"] == "${{ !cancelled() }}"
+    assert gate["steps"][0]["env"]["RESULTS"] == "${{ toJSON(needs) }}"
+    script = gate["steps"][0]["run"].split("<<'PY'\n")[1].split("\nPY")[0]
+    expected = {
+        "changes": "success",
+        "static-analysis": "success",
+        "python-quality": "success",
+        "source-security": "success",
+        "quick-tests": "success",
+        "integration-tests": "success" if integration == "true" else "skipped",
+        "minio-image": "success" if "true" in (integration, docker) else "skipped",
+    }
+    assert set(gate["needs"]) == set(expected)
+    results = {key: {"result": value} for key, value in expected.items()}
+    results["changes"]["outputs"] = {"integration": integration, "docker": docker}
+
+    def check():
+        monkeypatch.setenv("RESULTS", json.dumps(results))
+        subprocess.run([sys.executable, "-I", "-S", "-c", script], check=True, capture_output=True)
+
+    check()
+    for key, value in expected.items():
+        for bad in {"failure", "cancelled", "skipped", "success"} - {value}:
+            results[key]["result"] = bad
+            with pytest.raises(subprocess.CalledProcessError):
+                check()
+        results[key]["result"] = value
+    results["changes"]["outputs"].pop("integration")
+    with pytest.raises(subprocess.CalledProcessError):
+        check()
+
+
+def test_minio_is_built_once_and_verified_by_both_consumers():
+    action = yaml.load(
+        (ROOT / ".github/actions/build-minio/action.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    build = next(s for s in action["runs"]["steps"] if "cache-from" in s.get("with", {}))
+    assert build["with"]["context"] == "infra/minio"
+    assert build["with"]["cache-from"].startswith("type=gha,")
+    assert "mode=max" in build["with"]["cache-to"]
+    for name in ("ci-python.yml", "ci-full.yml"):
+        config = workflow(name)
+        assert json.dumps(config).count("./.github/actions/build-minio") == 1
+        assert "build minio control-api" not in json.dumps(config)
+        assert "build control-api agent-runtime jobs-worker" in json.dumps(config)
+    jobs = workflow("ci-python.yml")["jobs"]
+    assert jobs["minio-image"]["if"] == (
+        "needs.changes.outputs.integration == 'true' || needs.changes.outputs.docker == 'true'"
+    )
+    for key in ("integration-tests", "docker-compose-gate"):
+        assert "minio-image" in jobs[key]["needs"]
+        steps = jobs[key]["steps"]
+        verify = next(s for s in steps if s.get("name") == "Verify shared MinIO image")
+        assert "docker load" in verify["run"] and "docker image inspect" in verify["run"]
+        assert verify["env"]["EXPECTED_ID"] == "${{ needs.minio-image.outputs.image_id }}"
 
 
 def test_full_acceptance_is_manual_and_binds_checkout_and_evidence_to_exact_sha():
@@ -292,6 +366,42 @@ def test_full_acceptance_is_manual_and_binds_checkout_and_evidence_to_exact_sha(
     assert "runtime/recovery/test_compaction_after_restart.py" in MANUAL_TESTS
     assert "prepare_knowledge_ci.py" in steps["Prepare pinned Knowledge test resources"]["run"]
     assert "Test and build Studio Web" in steps and "Validate and build deployment images" in steps
+
+
+def test_release_depends_on_acceptance_for_the_requested_sha():
+    config = workflow("ci-full.yml")
+    jobs = config["jobs"]
+    publish = jobs["publish-release"]
+    assert set(publish["needs"]) == {"full-acceptance", "source-security"}
+    assert "success()" in publish["if"] and "inputs.commit_sha == github.sha" in publish["if"]
+    assert "refs/heads/main" in publish["if"]
+    assert "inputs.release_tag != ''" in publish["if"]
+    assert publish["permissions"] == {"contents": "write"}
+    source = jobs["source-security"]
+    assert source["steps"][0]["with"]["ref"] == "${{ inputs.commit_sha }}"
+    assert source["steps"][1]["uses"] == "./.github/actions/scan-source"
+    assert any(
+        s.get("uses") == "./.github/actions/scan-images" for s in jobs["full-acceptance"]["steps"]
+    )
+    assert "gh release create" in publish["steps"][0]["run"]
+
+
+def test_python_changed_ranges_only_includes_added_or_replaced_lines():
+    patch = """diff --git a/apps/demo/test.py b/apps/demo/test.py
++++ b/apps/demo/test.py
+@@ -1,0 +2,2 @@
++new
++line
+@@ -6 +7 @@ module
++replacement
+@@ -8 +8,0 @@
+-removed
+diff --git a/apps/delete.py b/apps/delete.py
++++ /dev/null
+@@ -1 +0,0 @@
+-deleted
+"""
+    assert [i for r in changed_ranges(patch)["apps/demo/test.py"] for i in r] == [2, 3, 7]
 
 
 def test_embedded_python_in_workflows_compiles():

@@ -148,6 +148,18 @@ Không chạy toàn bộ bộ nghiệm thu sau mỗi lần push. Hai workflow c�
 Check này phải đạt cả bộ nhanh và integration đã chọn. Lỗi chọn test hoặc lỗi
 static check khiến check này thất bại; không biến lỗi Git diff thành "không có test".
 Không dùng `continue-on-error` để cho phép merge khi test được chọn đang lỗi.
+CI chạy thêm Ruff và mypy cho các dòng Python được thêm hoặc sửa. Kiểm tra kiểu
+áp dụng cho source của ba ứng dụng Python và thư viện dùng chung. Job bảo mật
+kiểm tra secret trong snapshot Git và lỗ hổng mức HIGH/CRITICAL trong lockfile.
+Docker gate quét MinIO và ba image Python đã build. Các bước này tái sử dụng
+cache Trivy và giữ nguyên phạm vi pytest.
+
+Để tạo GitHub Release, chạy **Full Acceptance** từ `main` hoặc `master` với
+`commit_sha` bằng SHA của nhánh tại thời điểm chạy và `release_tag` dạng
+`v1.2.3`. Workflow chỉ tạo tag và release sau khi nghiệm thu cùng các bước quét
+đạt. Để chạy nghiệm thu đơn thuần, bỏ trống `release_tag`. Kết quả cần đọc cùng
+danh sách pytest skip trong artifact của SHA tương ứng.
+
 Các build không bị ảnh hưởng được phép `SKIPPED`. Giữ yêu cầu review và checks
 của repository; thay đổi workflow không tự thay branch protection trên GitHub.
 
