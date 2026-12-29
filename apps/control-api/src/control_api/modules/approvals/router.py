@@ -1,192 +1,178 @@
-from __future__ import annotations
+"""Workspace-scoped approvals. Lifecycle writes require a verified intent reader."""
 
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Literal
 from uuid import UUID
 
+from agent_contracts.tool_spec import parse_tool_body
+from control_api.core.auth import get_current_principal, verify_csrf_or_origin
 from control_api.core.authorization import require_permission
-from control_api.core.dependencies import CurrentUser, DBSession
-from control_api.modules.approvals.schemas import DecisionInputDTO
-from fastapi import APIRouter, HTTPException, status
+from control_api.core.database import AsyncSessionLocal, scoped_session
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from platform_common.approval_lifecycle import ApprovalConflict
+from platform_common.governance_audit import AuditEventWrite, write_audit_event
+from platform_common.ingest_authority import IngestAuthorityDenied, SessionAuthorityUnavailable
+from platform_common.principal import AuthenticatedPrincipal
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import SQLAlchemyError
+
+from .lifecycle import ApprovalAccess, decide, preview, snapshot
+from .permissions import can_review_approval
+from .schemas import DecisionInputDTO
 
 router = APIRouter(prefix="/v1/workspaces/{workspace_id}/approvals", tags=["approvals"])
 
 
+async def _actor(
+    workspace_id: str, request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> AuthenticatedPrincipal:
+    async with AsyncSessionLocal() as session, session.begin():
+        return await get_current_principal(workspace_id, request, authorization, session)
+
+
+CurrentUser = Annotated[AuthenticatedPrincipal, Depends(_actor)]
+
+
+def _scope(workspace_id: UUID, principal: CurrentUser, response: Response) -> dict[str, UUID]:
+    if str(workspace_id) != principal.workspace_id or principal.is_service_account:
+        raise HTTPException(403, "Permission denied")
+    response.headers["Cache-Control"] = "no-store"
+    return {"tenant": UUID(principal.tenant_id), "workspace": workspace_id}
+
+
+def _visible(
+    principal: AuthenticatedPrincipal, row: RowMapping,
+    permission: Literal["approval:read", "approval:decide"],
+) -> bool:
+    return can_review_approval(
+        principal,
+        initiator_id=str(row["initiated_by"]),
+        risk=row["risk"],
+        required_role=row["approver_role"],
+        permission=permission,
+    )
+
+
 @router.get("")
 async def list_pending_approvals(
-    workspace_id: str,
+    workspace_id: UUID,
     principal: CurrentUser,
-    session: DBSession,
+    response: Response,
 ) -> list[dict]:
+    scope = _scope(workspace_id, principal, response)
     require_permission(principal, "approval:read")
-    query = text("""
-        SELECT id, run_id, step_key, action_hash, status, approver_role, revision, expires_at, created_at
-        FROM runtime.approval_requests
-        WHERE tenant_id = CAST(:tenant_id AS uuid)
-          AND workspace_id = CAST(:workspace_id AS uuid)
-          AND status = 'pending'
-          AND expires_at > now()
-        ORDER BY created_at ASC
-    """)
-    result = await session.execute(
-        query,
-        {"tenant_id": principal.tenant_id, "workspace_id": principal.workspace_id},
-    )
-    rows = result.mappings().all()
+    async with scoped_session(principal.tenant_id, principal.workspace_id, principal.user_id) as session:
+        rows = await session.execute(
+            text("""
+                SELECT a.id, a.run_id, a.step_key, a.action_hash, a.status, a.approver_role, a.revision,
+                       a.expires_at, a.created_at, r.initiated_by, v.risk
+                FROM runtime.approval_requests a
+                JOIN runtime.runs r ON (r.tenant_id,r.workspace_id,r.id) = (a.tenant_id,a.workspace_id,a.run_id)
+                JOIN catalog.tool_versions v
+                  ON (v.tenant_id,v.workspace_id,v.id) = (a.tenant_id,a.workspace_id,a.tool_version_id)
+                WHERE a.tenant_id=:tenant AND a.workspace_id=:workspace AND a.status='pending'
+                  AND r.tool_profile_revision='tool_action_v1' AND r.status='waiting_approval'
+                  AND a.expires_at > clock_timestamp()
+                ORDER BY a.created_at, a.id
+            """),
+            scope,
+        )
     return [
         {
-            "id": str(r["id"]),
-            "run_id": str(r["run_id"]),
-            "step_key": r["step_key"],
-            "action_hash": r["action_hash"],
-            "status": r["status"],
-            "approver_role": r["approver_role"],
-            "revision": r["revision"],
-            "expires_at": r["expires_at"].isoformat() if hasattr(r["expires_at"], "isoformat") else str(r["expires_at"]),
-            "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"]),
+            "id": str(row["id"]),
+            "run_id": str(row["run_id"]),
+            "step_key": row["step_key"],
+            "action_hash": row["action_hash"],
+            "status": row["status"],
+            "approver_role": row["approver_role"],
+            "revision": row["revision"],
+            "expires_at": row["expires_at"].isoformat().replace("+00:00", "Z"),
+            "created_at": row["created_at"].isoformat().replace("+00:00", "Z"),
         }
-        for r in rows
+        for row in rows.mappings()
+        if _visible(principal, row, "approval:read")
     ]
+
+
+async def _decision_input(request: Request) -> DecisionInputDTO:
+    verify_csrf_or_origin(request)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(422, "JSON required")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 1024:
+            raise HTTPException(413, "Body too large")
+        raw.extend(chunk)
+    try:
+        return DecisionInputDTO.model_validate(parse_tool_body(bytes(raw)))
+    except ValueError:
+        raise HTTPException(422, "Invalid approval decision") from None
+
+
+def _access(request: Request) -> ApprovalAccess:
+    access = getattr(request.app.state, "tool_approval_access", None)
+    if not isinstance(access, ApprovalAccess):
+        raise HTTPException(503, "Approval intent unavailable")
+    return access
+
+
+@router.get("/{approval_id}")
+async def get_approval_preview(
+    workspace_id: UUID, approval_id: UUID, request: Request,
+    principal: CurrentUser, response: Response,
+) -> dict:
+    scope = _scope(workspace_id, principal, response)
+    require_permission(principal, "approval:read")
+    try:
+        async with scoped_session(principal.tenant_id, principal.workspace_id, principal.user_id) as session:
+            row = await snapshot(session, scope, approval_id, principal, "approval:read")
+        return await preview(_access(request), scope, row, principal)
+    except (ApprovalConflict, IngestAuthorityDenied):
+        raise HTTPException(409, "Approval intent or authority changed") from None
+    except (SessionAuthorityUnavailable, SQLAlchemyError):
+        raise HTTPException(503, "Approval temporarily unavailable") from None
+
+
+def _decision_recheck(
+    workspace_id: UUID, request: Request, principal: CurrentUser,
+) -> Callable[[], Awaitable[None]]:
+    async def recheck() -> None:
+        current = await _actor(str(workspace_id), request, request.headers.get("Authorization"))
+        require_permission(current, "approval:decide")
+        if current != principal:
+            raise HTTPException(403, "Approval authority changed")
+    return recheck
+
+
+async def _audit_denial(scope: dict[str, UUID], who: AuthenticatedPrincipal, approval: UUID) -> None:
+    async with scoped_session(who.tenant_id, who.workspace_id, who.user_id) as session:
+        await write_audit_event(session, AuditEventWrite(
+            tenant_id=scope["tenant"], workspace_id=scope["workspace"], actor_subject=who.user_id,
+            action="approval.decision_denied", resource_type="approval_request", resource_id=str(approval),
+            outcome="denied",
+        ))
 
 
 @router.post("/{approval_id}/decision")
 async def commit_decision(
-    workspace_id: str,
-    approval_id: str,
-    dto: DecisionInputDTO,
-    principal: CurrentUser,
-    session: DBSession,
+    workspace_id: UUID, approval_id: UUID, request: Request,
+    principal: CurrentUser, response: Response,
+    recheck: Annotated[Callable[[], Awaitable[None]], Depends(_decision_recheck)],
 ) -> dict:
+    scope = _scope(workspace_id, principal, response)
+    require_permission(principal, "approval:decide")
+    dto = await _decision_input(request)
     try:
-        approval_uuid = str(UUID(approval_id))
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid approval_id UUID format",
-        ) from exc
-
-    # CAS fetch with row-level lock
-    query = text("""
-        SELECT id, run_id, step_key, action_hash, status, approver_role, revision, expires_at
-        FROM runtime.approval_requests
-        WHERE tenant_id = CAST(:tenant_id AS uuid)
-          AND workspace_id = CAST(:workspace_id AS uuid)
-          AND id = CAST(:approval_id AS uuid)
-        FOR UPDATE
-    """)
-    result = await session.execute(
-        query,
-        {
-            "tenant_id": principal.tenant_id,
-            "workspace_id": principal.workspace_id,
-            "approval_id": approval_uuid,
-        },
-    )
-    record = result.mappings().one_or_none()
-    if not record:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Approval request '{approval_id}' not found",
-        )
-
-    # Validate pending status
-    if record["status"] != "pending":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Approval request '{approval_id}' is already finalized as '{record['status']}'",
-        )
-
-    # Validate expiration
-    now_dt = datetime.now(UTC)
-    if record["expires_at"] <= now_dt:
-        await session.execute(
-            text("""
-                UPDATE runtime.approval_requests
-                SET status = 'expired'
-                WHERE id = CAST(:approval_id AS uuid)
-                  AND tenant_id = CAST(:tenant_id AS uuid)
-                  AND workspace_id = CAST(:workspace_id AS uuid)
-            """),
-            {
-                "approval_id": approval_uuid,
-                "tenant_id": principal.tenant_id,
-                "workspace_id": principal.workspace_id,
-            },
-        )
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail=f"Approval request '{approval_id}' has expired",
-        )
-
-    # Validate action_hash tamper protection
-    if record["action_hash"].strip() != dto.expected_action_hash.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Action hash mismatch. The proposed arguments have been modified.",
-        )
-
-    # Validate approver role
-    required_role = record["approver_role"]
-    user_roles = set(principal.roles)
-    if required_role and required_role not in user_roles and "owner" not in user_roles and "admin" not in user_roles:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Principal requires '{required_role}' or admin role to decide this approval",
-        )
-
-    decision_lower = dto.decision.lower()
-
-    # CAS update on approval_requests
-    await session.execute(
-        text("""
-            UPDATE runtime.approval_requests
-            SET status = :decision,
-                decided_by = CAST(:actor_id AS uuid),
-                decided_at = now(),
-                revision = revision + 1
-            WHERE id = CAST(:approval_id AS uuid)
-              AND tenant_id = CAST(:tenant_id AS uuid)
-              AND workspace_id = CAST(:workspace_id AS uuid)
-              AND status = 'pending'
-        """),
-        {
-            "decision": decision_lower,
-            "actor_id": principal.user_id,
-            "approval_id": approval_uuid,
-            "tenant_id": principal.tenant_id,
-            "workspace_id": principal.workspace_id,
-        },
-    )
-
-    # Insert immutable audit record into approval_decisions
-    await session.execute(
-        text("""
-            INSERT INTO runtime.approval_decisions (
-                tenant_id, workspace_id, approval_request_id, actor_id, decision, decision_note_ref, decided_at
-            ) VALUES (
-                CAST(:tenant_id AS uuid),
-                CAST(:workspace_id AS uuid),
-                CAST(:approval_id AS uuid),
-                CAST(:actor_id AS uuid),
-                :decision,
-                :decision_reason,
-                now()
-            )
-        """),
-        {
-            "tenant_id": principal.tenant_id,
-            "workspace_id": principal.workspace_id,
-            "approval_id": approval_uuid,
-            "actor_id": principal.user_id,
-            "decision": decision_lower,
-            "decision_reason": dto.decision_reason,
-        },
-    )
-
-    return {
-        "approval_id": approval_uuid,
-        "status": dto.decision,
-        "decided_by": principal.user_id,
-        "action_hash": record["action_hash"].strip(),
-        "revision": record["revision"] + 1,
-    }
+        async with scoped_session(principal.tenant_id, principal.workspace_id, principal.user_id) as session:
+            row = await snapshot(session, scope, approval_id, principal, "approval:decide")
+        return await decide(_access(request), scope, row, principal, dto, recheck)
+    except (ApprovalConflict, IngestAuthorityDenied) as exc:
+        try:
+            await _audit_denial(scope, principal, approval_id)
+        except SQLAlchemyError:
+            raise HTTPException(503, "Approval temporarily unavailable") from None
+        raise HTTPException(409, str(exc)) from None
+    except (SessionAuthorityUnavailable, SQLAlchemyError):
+        raise HTTPException(503, "Approval temporarily unavailable") from None

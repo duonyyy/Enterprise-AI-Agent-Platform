@@ -93,6 +93,7 @@ def test_upgrade_preserves_legacy_provenance_and_blocks_ambiguous_jobs(
             "0026",
             "0027",
             "0028",
+            "0029",
         ]
         issuer = uuid4()
         with psycopg.connect(url) as c:

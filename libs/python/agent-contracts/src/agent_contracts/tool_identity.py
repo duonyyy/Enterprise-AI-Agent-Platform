@@ -78,9 +78,8 @@ def invocation_identity(
     if set(context) != CONTEXT_FIELDS or context["risk"] != spec["risk"]:
         raise ValueError("Untrusted invocation context")
     role = (
-        "operator"
-        if spec["risk"] == "write" or context["usageMode"] == "requires_approval"
-        else None
+        "owner" if spec["risk"] == "high_impact" else
+        "operator" if spec["risk"] == "write" or context["usageMode"] == "requires_approval" else None
     )
     if required_role != role:
         raise ValueError("Approval policy mismatch")

@@ -7,7 +7,7 @@ import json
 from datetime import datetime
 from uuid import UUID, uuid5
 
-from platform_common.execution import LeaseIdentity
+from platform_common.execution import EFFECTIVE_EXECUTION_DEADLINE, LeaseIdentity
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -86,8 +86,8 @@ class RunResultRepository:
         run = (
             (
                 await session.execute(
-                    text("""
-            SELECT * FROM runtime.runs WHERE tenant_id=:t AND workspace_id=:w AND id=:r FOR UPDATE
+                    text(f"""
+            SELECT *, ({EFFECTIVE_EXECUTION_DEADLINE}) AS effective_deadline FROM runtime.runs WHERE tenant_id=:t AND workspace_id=:w AND id=:r FOR UPDATE
         """),
                     params,
                 )
@@ -124,9 +124,9 @@ class RunResultRepository:
             db_now=now,
         ):
             raise LostLeaseError("Result activation lost active lease")
-        if run["execution_deadline_at"] is None:
+        if run["effective_deadline"] is None:
             raise LostLeaseError("Execution deadline missing")
-        if now >= run["execution_deadline_at"]:
+        if now >= run["effective_deadline"]:
             # Same state owner and caller transaction as human cancellation.
             await RunLifecycleRepository().cancel_or_expire_run(
                 session,
@@ -209,7 +209,7 @@ class RunResultRepository:
         # Ledger/step locks can wait too. The release decision uses a new clock
         # only after the last blocking lock, before the first result write.
         now = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
-        if now >= run["execution_deadline_at"]:
+        if now >= run["effective_deadline"]:
             await RunLifecycleRepository().cancel_or_expire_run(
                 session,
                 tenant_id=lease.tenant_id,

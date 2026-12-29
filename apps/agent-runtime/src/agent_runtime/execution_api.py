@@ -12,6 +12,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from uuid import UUID
 
+from platform_common.approval_test_reader import approval_test_reader
 from platform_common.execution import (
     AsyncRunExecutor,
     ExecutionCommand,
@@ -113,9 +114,29 @@ async def reclaim_run_leases(tenant_id: str, workspace_id: str, database_url: st
             yield session
 
     try:
-        return await ExecutionStateOwner(session_factory=scoped).reclaim_expired_leases(
+        from platform_common.event_bus import PostgresOutboxEventBus
+
+        from agent_runtime.application.execution.tool_approval import sweep_approval_waits
+
+        config = get_settings()
+        reader_config = config.tool_approval_test_reader
+        async with AsyncExitStack() as stack:
+            reader = parents = None
+            if reader_config is not None and (
+                reader_config.tenant_id, reader_config.workspace_id
+            ) == (UUID(tenant_id), UUID(workspace_id)):
+                reader, parents = await stack.enter_async_context(approval_test_reader(
+                    reader_config, environment=config.environment, service="agent-runtime",
+                    redis_url=config.redis_url,
+                ))
+            expired = await sweep_approval_waits(
+                scoped, PostgresOutboxEventBus(factory), UUID(tenant_id), UUID(workspace_id),
+                reader=reader, parents=parents,
+            )
+        requeued = await ExecutionStateOwner(session_factory=scoped).reclaim_expired_leases(
             tenant_id=tenant_id, workspace_id=workspace_id
         )
+        return expired + requeued
     finally:
         await engine.dispose()
 

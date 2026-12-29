@@ -12,7 +12,7 @@ from uuid import UUID
 
 from platform_common.e5_identity import EMBEDDING_MODEL
 from platform_common.event_bus import PostgresOutboxEventBus
-from platform_common.execution import LeaseIdentity
+from platform_common.execution import EFFECTIVE_EXECUTION_DEADLINE, LeaseIdentity
 from sqlalchemy import CursorResult, RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -187,7 +187,7 @@ class ExecutionRepository:
         result = (
             (
                 await session.execute(
-                    text("""
+                    text(f"""
                         WITH candidate AS (
                             SELECT j.id
                             FROM runtime.jobs AS j
@@ -200,7 +200,16 @@ class ExecutionRepository:
                               AND j.status = 'queued'
                               AND j.job_type = 'run'
                               AND j.available_at <= clock_timestamp()
-                              AND j.attempt < :max_attempts
+                              AND (r.tool_profile_revision IS NULL OR (
+                                  r.approval_wait_started_at IS NULL
+                                  AND j.approval_attempt_base IS NULL
+                                  AND j.resume_decision_id IS NULL
+                              ))
+                              AND j.attempt < CASE
+                                  WHEN r.tool_profile_revision = 'tool_action_v1'
+                                      THEN LEAST(j.max_attempts, :max_attempts, 3)
+                                  ELSE :max_attempts
+                              END
                               AND (
                                   (
                                       r.status = 'queued'
@@ -208,7 +217,7 @@ class ExecutionRepository:
                                   )
                                   OR (
                                       r.status = 'running'
-                                      AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at > clock_timestamp())
+                                      AND (({EFFECTIVE_EXECUTION_DEADLINE}) IS NULL OR ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp())
                                   )
                               )
                               AND (:require_grant = false OR (
@@ -314,6 +323,7 @@ class ExecutionRepository:
         lease_token: str,
         attempt: int,
         max_wall_time_seconds: int = 180,
+        tool_approval_profile: bool = False,
     ) -> BeginExecutionResult:
         """Lock order: iam.workspaces SHARE -> runtime.runs FOR UPDATE -> runtime.jobs FOR UPDATE.
 
@@ -355,9 +365,9 @@ class ExecutionRepository:
         run_row = (
             (
                 await session.execute(
-                    text("""
+                    text(f"""
                         SELECT id, status, initiated_by, trace_id, started_at,
-                               execution_deadline_at, queue_expires_at,
+                               ({EFFECTIVE_EXECUTION_DEADLINE}) AS execution_deadline_at, queue_expires_at,
                                execution_authority_ciphertext, execution_authority_key_id,
                                authority_expires_at,
                                clock_timestamp() AS db_now
@@ -499,7 +509,10 @@ class ExecutionRepository:
                     UPDATE runtime.runs
                     SET status = 'running',
                         started_at = CAST(:started AS timestamptz),
-                        execution_deadline_at = CAST(:started AS timestamptz) + make_interval(secs => :wall_time)
+                        execution_deadline_at = CAST(:started AS timestamptz)
+                            + make_interval(secs => :wall_time + CASE WHEN :tool_approval THEN 3600 ELSE 0 END),
+                        active_budget_seconds = CASE WHEN :tool_approval THEN :wall_time ELSE NULL END,
+                        tool_profile_revision = CASE WHEN :tool_approval THEN 'tool_action_v1' ELSE NULL END
                     WHERE tenant_id = :tenant_id
                       AND workspace_id = :workspace_id
                       AND id = :run_id
@@ -509,6 +522,7 @@ class ExecutionRepository:
                     "workspace_id": w_uuid,
                     "run_id": r_uuid,
                     "wall_time": effective_wall_time,
+                    "tool_approval": tool_approval_profile,
                     "started": db_now,
                 },
             )
@@ -664,7 +678,7 @@ class ExecutionRepository:
             (
                 await session.execute(
                     text(
-                        "SELECT id, status, trace_id, started_at, execution_deadline_at FROM runtime.runs WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id FOR UPDATE"
+                        f"SELECT id, status, trace_id, started_at, ({EFFECTIVE_EXECUTION_DEADLINE}) AS execution_deadline_at FROM runtime.runs WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id FOR UPDATE"
                     ),
                     {"tenant_id": t_uuid, "workspace_id": w_uuid, "run_id": r_uuid},
                 )

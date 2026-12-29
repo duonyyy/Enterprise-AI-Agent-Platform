@@ -48,6 +48,7 @@ PR_SUITES: dict[str, tuple[str, ...]] = {
     ),
     "runs": (
         "runtime/execution/test_admission.py",
+        "runtime/execution/test_tool_approval.py",
         "runtime/cancellation/test_recovery.py",
         "runtime/execution/test_run_data.py",
         "runtime/events/test_authority_and_delivery.py",

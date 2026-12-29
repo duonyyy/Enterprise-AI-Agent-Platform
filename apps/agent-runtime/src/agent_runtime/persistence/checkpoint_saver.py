@@ -28,7 +28,7 @@ from langgraph.checkpoint.base import (
     get_checkpoint_id,
     writes_sort_key,
 )
-from platform_common.execution import LeaseIdentity
+from platform_common.execution import EFFECTIVE_EXECUTION_DEADLINE, LeaseIdentity
 from platform_common.runtime_keys import RuntimeKeyResolverPort
 from sqlalchemy import text
 from sqlalchemy.engine import CursorResult, RowMapping
@@ -273,7 +273,7 @@ class PostgresCheckpointSaver(BaseCheckpointSaver[int]):
                 raise LostLeaseError("Active lease required to read checkpoints")
             run_res = await session.execute(
                 text(
-                    "SELECT active_checkpoint_id, checkpoint_revision, status, execution_deadline_at, "
+                    f"SELECT active_checkpoint_id, checkpoint_revision, status, ({EFFECTIVE_EXECUTION_DEADLINE}) AS execution_deadline_at, "
                     "clock_timestamp() AS db_now FROM runtime.runs "
                     "WHERE id = :run_id AND tenant_id = :tenant_id AND workspace_id = :workspace_id"
                 ),
@@ -520,7 +520,7 @@ class PostgresCheckpointSaver(BaseCheckpointSaver[int]):
 
         run_res = await session.execute(
             text(
-                "SELECT id, status, execution_deadline_at, initiated_by, agent_version_id, authority_expires_at, "
+                f"SELECT id, status, ({EFFECTIVE_EXECUTION_DEADLINE}) AS execution_deadline_at, initiated_by, agent_version_id, authority_expires_at, "
                 "conversation_id, created_at, active_checkpoint_id, checkpoint_revision, checkpoint_storage_bytes "
                 "FROM runtime.runs "
                 "WHERE id = :run_id AND tenant_id = :tenant_id AND workspace_id = :workspace_id "
@@ -933,7 +933,7 @@ class PostgresCheckpointSaver(BaseCheckpointSaver[int]):
                 "WHERE id = :run_id AND tenant_id = :tenant_id AND workspace_id = :workspace_id "
                 "AND checkpoint_revision = :current_revision "
                 "AND active_checkpoint_id IS NOT DISTINCT FROM :parent_checkpoint_id "
-                "AND execution_deadline_at > clock_timestamp() "
+                f"AND ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp() "
                 "AND (CAST(:valid_until AS timestamptz) IS NULL OR :valid_until > clock_timestamp()) "
                 "AND EXISTS (SELECT 1 FROM runtime.jobs j WHERE j.id = :job_id "
                 "AND j.run_id = :run_id AND j.tenant_id = :tenant_id AND j.workspace_id = :workspace_id "

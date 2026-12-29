@@ -1,6 +1,7 @@
 import json
 from typing import Annotated, Any, Literal
 
+from platform_common.approval_test_reader import ApprovalTestReaderSettings
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -44,6 +45,7 @@ class Settings(BaseSettings):
     s3_timeout_seconds: float = Field(default=5, gt=0, le=30)
 
     # Redis & Shared Auth Store Settings (AU-02 / Finding R01 / Finding C04)
+    tool_approval_test_reader: ApprovalTestReaderSettings | None = None
     redis_url: str = "redis://127.0.0.1:6379/0"
     auth_store_type: Literal["redis", "memory"] = "redis"
     redis_socket_timeout_seconds: float = 2.0

@@ -16,6 +16,7 @@ from uuid import UUID
 
 from platform_common.event_bus import PostgresOutboxEventBus
 from platform_common.execution import (
+    EFFECTIVE_EXECUTION_DEADLINE,
     ExecutionDisposition,
     ExecutionDispositionType,
     LeaseIdentity,
@@ -132,8 +133,8 @@ class ExecutionStateOwner:
             row = (
                 (
                     await session.execute(
-                        text("""
-                SELECT r.status,r.execution_deadline_at,j.status AS job_status,j.leased_by,
+                        text(f"""
+                SELECT r.status,({EFFECTIVE_EXECUTION_DEADLINE}) AS execution_deadline_at,j.status AS job_status,j.leased_by,
                     j.lease_token,j.attempt,j.leased_until,clock_timestamp() AS now
                 FROM runtime.runs r JOIN runtime.jobs j ON
                   (j.tenant_id,j.workspace_id,j.run_id)=(r.tenant_id,r.workspace_id,r.id)
@@ -187,7 +188,7 @@ class ExecutionStateOwner:
                 (
                     await session.execute(
                         text(
-                            "SELECT status,execution_deadline_at FROM runtime.runs WHERE tenant_id=:t AND workspace_id=:w AND id=:r FOR UPDATE"
+                            f"SELECT status,({EFFECTIVE_EXECUTION_DEADLINE}) AS execution_deadline_at FROM runtime.runs WHERE tenant_id=:t AND workspace_id=:w AND id=:r FOR UPDATE"
                         ),
                         params,
                     )
@@ -294,8 +295,11 @@ class ExecutionStateOwner:
         lease_identity: LeaseIdentity,
         max_wall_time_seconds: int = 180,
         require_grant: bool = False,
+        tool_approval_profile: bool = False,
     ) -> tuple[BeginExecutionResult, ExecutionGrant | None, RuntimePrincipal | None]:
         """Verify fence, deadline, decrypt and revalidate execution grant, transition to running."""
+        if tool_approval_profile and (self._settings.environment != "test" or not require_grant):
+            raise ValueError("Tool approval lifecycle requires test scope and an execution grant")
         t_id = lease_identity.tenant_id
         w_id = lease_identity.workspace_id
         r_id = lease_identity.run_id
@@ -313,6 +317,7 @@ class ExecutionStateOwner:
                 lease_token=lease_identity.lease_token,
                 attempt=lease_identity.attempt,
                 max_wall_time_seconds=max_wall_time_seconds,
+                **({"tool_approval_profile": True} if tool_approval_profile else {}),
             )
             if result.terminal_event is not None:
                 await self._outbox.publish_in_transaction(

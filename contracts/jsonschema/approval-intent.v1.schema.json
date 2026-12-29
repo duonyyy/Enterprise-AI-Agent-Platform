@@ -1,0 +1,163 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "initiator_id": {
+      "format": "uuid",
+      "title": "Initiator Id",
+      "type": "string"
+    },
+    "grant_id": {
+      "format": "uuid",
+      "title": "Grant Id",
+      "type": "string"
+    },
+    "initiator_role": {
+      "enum": [
+        "owner",
+        "admin",
+        "developer",
+        "operator"
+      ],
+      "title": "Initiator Role",
+      "type": "string"
+    },
+    "tool_version_id": {
+      "format": "uuid",
+      "title": "Tool Version Id",
+      "type": "string"
+    },
+    "tool_digest": {
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Tool Digest",
+      "type": "string"
+    },
+    "target_digest": {
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Target Digest",
+      "type": "string"
+    },
+    "target_alias": {
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+      "title": "Target Alias",
+      "type": "string"
+    },
+    "risk": {
+      "enum": [
+        "read",
+        "write",
+        "high_impact"
+      ],
+      "title": "Risk",
+      "type": "string"
+    },
+    "required_role": {
+      "enum": [
+        "operator",
+        "owner"
+      ],
+      "title": "Required Role",
+      "type": "string"
+    },
+    "usage_mode": {
+      "enum": [
+        "allowed",
+        "requires_approval"
+      ],
+      "title": "Usage Mode",
+      "type": "string"
+    },
+    "policy_revision": {
+      "maximum": 2147483647,
+      "minimum": 1,
+      "title": "Policy Revision",
+      "type": "integer"
+    },
+    "arguments": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "maxProperties": 2,
+      "title": "Arguments",
+      "type": "object"
+    },
+    "request_hash": {
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Request Hash",
+      "type": "string"
+    },
+    "action_hash": {
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Action Hash",
+      "type": "string"
+    },
+    "parent_session_id": {
+      "format": "uuid",
+      "title": "Parent Session Id",
+      "type": "string"
+    },
+    "parent_rotation_version": {
+      "minimum": 1,
+      "title": "Parent Rotation Version",
+      "type": "integer"
+    },
+    "issuer": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Issuer",
+      "type": "string"
+    },
+    "subject": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Subject",
+      "type": "string"
+    }
+  },
+  "required": [
+    "initiator_id",
+    "grant_id",
+    "initiator_role",
+    "tool_version_id",
+    "tool_digest",
+    "target_digest",
+    "target_alias",
+    "risk",
+    "required_role",
+    "usage_mode",
+    "policy_revision",
+    "arguments",
+    "request_hash",
+    "action_hash",
+    "parent_session_id",
+    "parent_rotation_version",
+    "issuer",
+    "subject"
+  ],
+  "title": "ApprovalIntent",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

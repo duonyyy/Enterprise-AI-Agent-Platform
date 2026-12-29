@@ -9,6 +9,16 @@ import enum
 from dataclasses import dataclass
 from typing import Protocol
 
+# Run columns are unambiguous in lifecycle queries, including joins to jobs.
+# The deadline for ordinary runs remains the value pinned at begin.
+EFFECTIVE_EXECUTION_DEADLINE = """
+    CASE WHEN tool_profile_revision = 'tool_action_v1' THEN
+        LEAST(execution_deadline_at,
+              started_at + make_interval(secs => active_budget_seconds)
+              + COALESCE(approval_wait_ended_at - approval_wait_started_at, interval '0 seconds'))
+    ELSE execution_deadline_at END
+"""
+
 
 class ExecutionDispositionType(enum.StrEnum):
     """Canonical typed execution dispositions returned by RunExecutor (DEC-07 D7-02)."""
