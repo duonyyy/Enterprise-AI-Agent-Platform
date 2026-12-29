@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from langchain_core.runnables import RunnableConfig
@@ -233,7 +234,7 @@ async def sweep_approval_waits(
                 cutoff = approval["expires_at"]
                 if approval["status"] == "approved":
                     cutoff = min(cutoff, processing_cutoff(run))
-                outcome = (
+                outcome: Literal["timed_out", "failed"] | None = (
                     "timed_out" if now >= cutoff else
                     "failed" if authority_lost or (
                         run["authority_expires_at"] is not None and now >= run["authority_expires_at"]

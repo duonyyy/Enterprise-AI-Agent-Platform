@@ -121,6 +121,7 @@ async def stage_approval_intent(
     if len(data) > MAX_BYTES:
         raise ValueError("Approval intent too large")
     digest = hashlib.sha256(data).hexdigest()
+    version: str | None
     try:
         version = await store.create_versioned_object(key=path, data=data, expected_sha256=digest)
     except RunDataConflictError:

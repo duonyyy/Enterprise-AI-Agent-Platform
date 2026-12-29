@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from platform_common.approval_lifecycle import (
@@ -260,7 +260,7 @@ class RunLifecycleRepository:
                     cutoff = min(cutoff, processing_cutoff(run))
                 if is_system_maintenance and now < cutoff:
                     return CancelRunResult(run_id=run_id, status=status, changed=False, disposition="already_terminal")
-                outcome = "timed_out" if now >= cutoff else "cancelled"
+                outcome: Literal["timed_out", "cancelled"] = "timed_out" if now >= cutoff else "cancelled"
                 if not dry_run:
                     await close_waiting(
                         session, self._outbox, scope, run, job, step, approval, now, outcome, actor_subject
