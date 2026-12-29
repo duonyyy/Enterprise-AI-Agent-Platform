@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise.vinai.vn/contracts/tool-result.v1.schema.json",
+  "title": "ToolResult",
+  "description": "Internal ToolDispatcher result for the 10-C test profile.",
+  "type": "object",
+  "properties": {
+    "operationId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\\s\\S])"
+    },
+    "status": {
+      "enum": [
+        "succeeded",
+        "failed",
+        "unknown"
+      ]
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "output": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LookupOutput"
+        },
+        {
+          "$ref": "#/$defs/DraftOutput"
+        }
+      ]
+    },
+    "errorCode": {
+      "enum": [
+        "run_failed",
+        "execution_backend_unavailable"
+      ]
+    }
+  },
+  "required": [
+    "operationId",
+    "status",
+    "replayed"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "succeeded"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "output"
+        ],
+        "not": {
+          "required": [
+            "errorCode"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "errorCode"
+        ],
+        "not": {
+          "required": [
+            "output"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unknown"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "errorCode": {
+            "const": "execution_backend_unavailable"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "errorCode": {
+            "const": "run_failed"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "LookupOutput": {
+      "type": "object",
+      "properties": {
+        "itemCode": {
+          "const": "DEMO-01"
+        },
+        "available": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "itemCode",
+        "available"
+      ],
+      "additionalProperties": false
+    },
+    "DraftOutput": {
+      "type": "object",
+      "properties": {
+        "draftId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "draftId"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

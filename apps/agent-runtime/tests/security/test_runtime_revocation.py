@@ -328,35 +328,15 @@ async def _run_sse_timeout_or_db_error(monkeypatch: pytest.MonkeyPatch) -> None:
         set_parent_session_verifier(None)
 
 
-def test_tool_dispatcher_rechecks_live_membership_and_denies_revoked() -> None:
-    asyncio.run(_run_tool_dispatcher_rechecks_live_membership())
+def test_tool_dispatcher_rejects_legacy_principal_without_live_lease() -> None:
+    asyncio.run(_run_legacy_tool_dispatch_denial())
 
 
-async def _run_tool_dispatcher_rechecks_live_membership() -> None:
-    session = AsyncMock()
-    session.begin = MagicMock(
-        return_value=AsyncMock(
-            __aenter__=AsyncMock(return_value=None), __aexit__=AsyncMock(return_value=False)
-        )
-    )
-
-    async def execute_side_effect(stmt: Any, params: dict[str, Any] | None = None):
-        _ = params
-        sql = " ".join(str(stmt).split())
-        res = MagicMock()
-        if "set_config(" in sql:
-            return res
-        if "iam.resolve_user_workspace_membership" in sql:
-            # Membership revoked right before tool execution!
-            res.mappings.return_value = _Mappings(item=None)
-            return res
-        raise AssertionError(f"Tool query should never run when membership is revoked: {sql}")
-
-    session.execute = AsyncMock(side_effect=execute_side_effect)
-
+async def _run_legacy_tool_dispatch_denial() -> None:
     @asynccontextmanager
     async def session_factory():
-        yield session
+        raise AssertionError("Principal-only calls must not enter the database")
+        yield
 
     dispatcher = ToolDispatcher(session_factory)
     invocation = ToolInvocation(
@@ -374,109 +354,8 @@ async def _run_tool_dispatcher_rechecks_live_membership() -> None:
         step_key="step-1",
     )
 
-    with pytest.raises(ToolPolicyDeniedError, match="Active workspace membership required"):
+    with pytest.raises(ToolPolicyDeniedError, match="Fenced Tool execution"):
         await dispatcher.execute(invocation)
-
-
-def test_tool_dispatcher_rechecks_again_immediately_before_adapter_invocation() -> None:
-    asyncio.run(_run_tool_dispatcher_final_reauthorization_race())
-
-
-async def _run_tool_dispatcher_final_reauthorization_race() -> None:
-    final_check_started = asyncio.Event()
-    allow_final_check = asyncio.Event()
-    transitions: list[str] = []
-    adapter = MagicMock()
-    adapter.invoke = AsyncMock(return_value=({"ok": True}, None))
-
-    session = AsyncMock()
-    session.begin = MagicMock(
-        return_value=AsyncMock(
-            __aenter__=AsyncMock(return_value=None),
-            __aexit__=AsyncMock(return_value=False),
-        )
-    )
-
-    @asynccontextmanager
-    async def session_factory():
-        yield session
-
-    class BarrierDispatcher(ToolDispatcher):
-        @staticmethod
-        async def _scope(session: Any, principal: AuthenticatedPrincipal) -> None:
-            _ = (session, principal)
-
-        async def _resolve(self, session: Any, call: ToolInvocation) -> dict[str, Any]:
-            _ = (session, call)
-            return {
-                "kind": "mcp",
-                "tool_version_id": call.tool_version_id,
-                "input_schema": {"type": "object"},
-                "output_schema": {"type": "object"},
-                "execution_config": {},
-                "risk": "read",
-                "usage_mode": "automatic",
-            }
-
-        async def _verify_approval(
-            self,
-            session: Any,
-            call: ToolInvocation,
-            tool: dict[str, Any],
-        ) -> None:
-            _ = (session, call, tool)
-
-        async def _reserve(
-            self,
-            call: ToolInvocation,
-            tool: dict[str, Any],
-            request_hash: str,
-        ) -> None:
-            _ = (call, tool, request_hash)
-
-        async def _transition(
-            self,
-            call: ToolInvocation,
-            status: str,
-            *,
-            external_reference: str | None = None,
-        ) -> None:
-            _ = (call, external_reference)
-            transitions.append(status)
-
-        async def _reauthorize_before_execution(
-            self,
-            call: ToolInvocation,
-        ) -> dict[str, Any]:
-            _ = call
-            final_check_started.set()
-            await allow_final_check.wait()
-            raise ToolPolicyDeniedError("Active workspace membership required for tool execution")
-
-    invocation = ToolInvocation(
-        principal=AuthenticatedPrincipal(
-            user_id=str(uuid4()),
-            tenant_id=str(uuid4()),
-            workspace_id=str(uuid4()),
-            roles=["owner"],
-        ),
-        run_id=str(uuid4()),
-        agent_version_id=str(uuid4()),
-        tool_version_id=str(uuid4()),
-        operation_key="run-race:step-1",
-        arguments={"q": "x"},
-        step_key="step-1",
-    )
-    dispatcher = BarrierDispatcher(session_factory, adapters={"mcp": adapter})
-
-    task = asyncio.create_task(dispatcher.execute(invocation))
-    await final_check_started.wait()
-    allow_final_check.set()
-    with pytest.raises(ToolPolicyDeniedError, match="Active workspace membership required"):
-        await task
-
-    adapter.invoke.assert_not_awaited()
-    assert transitions == ["executing", "failed"]
 
 
 def test_runtime_reuses_and_closes_shared_redis_verifier(

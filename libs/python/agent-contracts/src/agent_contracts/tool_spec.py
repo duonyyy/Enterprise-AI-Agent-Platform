@@ -52,9 +52,12 @@ class GrantSummary(ToolDTO):
 
 @lru_cache
 def _validator(name: str) -> Draft202012Validator:
-    filename = "tool-spec.v2.schema.json" if name == "spec" else "tool-call.v1.schema.json"
+    filename = {
+        "spec": "tool-spec.v2.schema.json",
+        "result": "tool-result.v1.schema.json",
+    }.get(name, "tool-call.v1.schema.json")
     schema = read_schema(filename, missing_message="Missing tool contract")
-    if name != "spec":
+    if name not in ("spec", "result"):
         schema["$ref"] = "#/$defs/" + name
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema, format_checker=FormatChecker())
@@ -121,3 +124,8 @@ def validate_intent(intent: Document, spec: Document) -> None:
 def validate_invocation(invocation: Document) -> None:
     if not _validator("TrustedInvocation").is_valid(invocation):
         raise ValueError("invalid invocation")
+
+
+def validate_result(result: Document) -> None:
+    if not _validator("result").is_valid(result):
+        raise ValueError("invalid tool result")

@@ -5,14 +5,17 @@ All network readback occurs before entering this caller-owned transaction.
 
 import json
 from datetime import datetime
+from typing import Any
 from uuid import UUID, uuid5
 
+from platform_common.approval_lifecycle import PROFILE
 from platform_common.execution import EFFECTIVE_EXECUTION_DEADLINE, LeaseIdentity
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_runtime.application.run_events import RunEventDTO
-from agent_runtime.application.run_result import VerifiedFinalization
+from agent_runtime.application.run_result import VerifiedFinalization, VerifiedToolFinalization
 from agent_runtime.auth import RuntimePrincipal, has_effective_runtime_scope
 from agent_runtime.persistence.checkpoint_scope import bind_checkpoint_scope
 from agent_runtime.persistence.execution_repository import LostLeaseError, is_lease_fence_valid
@@ -28,7 +31,7 @@ class RunResultRepository:
         *,
         lease: LeaseIdentity,
         principal: RuntimePrincipal,
-        verified: VerifiedFinalization,
+        verified: VerifiedFinalization | VerifiedToolFinalization,
     ) -> RunEventDTO | None:
         if lease.run_id is None:
             raise LostLeaseError("Run lease required")
@@ -59,30 +62,36 @@ class RunResultRepository:
         ).scalar_one_or_none()
         if member != role or not has_effective_runtime_scope(role, principal, "run:start"):
             raise LostLeaseError("Execution authority changed")
-        pinned = await RunAdmissionRepository().validate_pinned_agent_version(
-            session,
-            tenant_id=lease.tenant_id,
-            workspace_id=lease.workspace_id,
-            agent_version_id=verified.agent_version_id,
-            actor_user_id=principal.user_id,
-            caller_role=role,
-            for_share=True,
-        )
-        model = (
-            await session.execute(
-                text("""
-            SELECT provider,provider_model_id FROM catalog.model_configs
-            WHERE tenant_id=:t AND workspace_id=:w AND id=:model AND status='active' FOR SHARE
-        """),
-                {**params, "model": UUID(verified.model_config_id)},
+        if isinstance(verified, VerifiedToolFinalization):
+            if not has_effective_runtime_scope(role, principal, "tool:invoke"):
+                raise LostLeaseError("Tool authority changed")
+            agent_version = await self._lock_tool_binding(session, params, role, verified)
+        else:
+            pinned = await RunAdmissionRepository().validate_pinned_agent_version(
+                session,
+                tenant_id=lease.tenant_id,
+                workspace_id=lease.workspace_id,
+                agent_version_id=verified.agent_version_id,
+                actor_user_id=principal.user_id,
+                caller_role=role,
+                for_share=True,
             )
-        ).one_or_none()
-        if (
-            pinned.model_config_id != verified.model_config_id
-            or model is None
-            or tuple(model) != (verified.requested_provider, verified.requested_model)
-        ):
-            raise LostLeaseError("Published model pin changed")
+            model = (
+                await session.execute(
+                    text("""
+                SELECT provider,provider_model_id FROM catalog.model_configs
+                WHERE tenant_id=:t AND workspace_id=:w AND id=:model AND status='active' FOR SHARE
+            """),
+                    {**params, "model": UUID(verified.model_config_id)},
+                )
+            ).one_or_none()
+            if (
+                pinned.model_config_id != verified.model_config_id
+                or model is None
+                or tuple(model) != (verified.requested_provider, verified.requested_model)
+            ):
+                raise LostLeaseError("Published model pin changed")
+            agent_version = UUID(verified.agent_version_id)
         run = (
             (
                 await session.execute(
@@ -139,7 +148,7 @@ class RunResultRepository:
             return None
         if (
             run["initiated_by"] != params["u"]
-            or str(run["agent_version_id"]) != verified.agent_version_id
+            or run["agent_version_id"] != agent_version
             or run["active_checkpoint_id"] != verified.checkpoint_id
             or run["authority_expires_at"] is None
             or now >= run["authority_expires_at"]
@@ -147,6 +156,9 @@ class RunResultRepository:
             or now.timestamp() >= principal.token_expires_at
         ):
             raise LostLeaseError("Result authority/head changed")
+        if isinstance(verified, VerifiedToolFinalization):
+            return await self._activate_tool(session, params, run, job, lease, principal, verified)
+
         steps = (
             (
                 await session.execute(
@@ -229,6 +241,16 @@ class RunResultRepository:
             db_now=now,
         ):
             raise LostLeaseError("Result lease expired after lock wait")
+        return await self._commit_result(
+            session, params, run, lease, principal, verified, now, "generate_answer"
+        )
+
+    @staticmethod
+    async def _commit_result(
+        session: AsyncSession, params: dict[str, Any], run: RowMapping, lease: LeaseIdentity,
+        principal: RuntimePrincipal, verified: VerifiedFinalization | VerifiedToolFinalization,
+        now: datetime, step: str, step_attempt: int | None = None,
+    ) -> RunEventDTO:
         message = uuid5(params["r"], "final-assistant-message") if run["conversation_id"] else None
         if message:
             await session.execute(
@@ -246,9 +268,10 @@ class RunResultRepository:
         await session.execute(
             text("""
             UPDATE runtime.run_steps SET status='succeeded',finished_at=:now
-            WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r AND step_key='generate_answer'
+            WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r AND step_key=:step
+              AND (CAST(:step_attempt AS integer) IS NULL OR attempt=:step_attempt)
         """),
-            {**params, "now": now},
+            {**params, "now": now, "step": step, "step_attempt": step_attempt},
         )
         await session.execute(
             text("""
@@ -296,3 +319,78 @@ class RunResultRepository:
             },
         )
         return event
+
+    @staticmethod
+    async def _lock_tool_binding(
+        session: AsyncSession, params: dict[str, Any], role: str, verified: VerifiedToolFinalization,
+    ) -> UUID:
+        agent = (await session.execute(text("""
+            SELECT a.id FROM runtime.runs r
+            JOIN catalog.agent_versions a ON (a.tenant_id,a.workspace_id,a.id)=
+                (r.tenant_id,r.workspace_id,r.agent_version_id)
+            JOIN catalog.agent_tool_bindings b ON (b.tenant_id,b.workspace_id,b.agent_version_id)=
+                (a.tenant_id,a.workspace_id,a.id)
+            JOIN catalog.tool_versions v ON (v.tenant_id,v.workspace_id,v.id)=
+                (b.tenant_id,b.workspace_id,b.tool_version_id)
+            JOIN catalog.tools t ON (t.tenant_id,t.workspace_id,t.id)=(v.tenant_id,v.workspace_id,v.tool_id)
+            JOIN catalog.tool_grants g ON (g.tenant_id,g.workspace_id,g.tool_id)=
+                (t.tenant_id,t.workspace_id,t.id)
+            WHERE r.tenant_id=:t AND r.workspace_id=:w AND r.id=:r AND r.initiated_by=:u
+              AND a.bindings_sealed_at IS NOT NULL AND v.id=:version AND v.risk='read'
+              AND t.kind='builtin' AND t.tool_key='lookup_test_item'
+              AND g.id=:grant AND g.principal_kind='role' AND g.principal_key=:role
+              AND g.allowed_operation='invoke' FOR SHARE OF t,g
+        """), {
+            **params, "version": UUID(verified.tool_version_id), "grant": UUID(verified.grant_id),
+            "role": role,
+        })).scalar_one_or_none()
+        if agent is None:
+            raise LostLeaseError("Tool finalization grant changed")
+        return agent
+
+    async def _activate_tool(
+        self, session: AsyncSession, params: dict[str, Any], run: RowMapping, job: RowMapping,
+        lease: LeaseIdentity, principal: RuntimePrincipal, verified: VerifiedToolFinalization,
+    ) -> RunEventDTO:
+        if run["tool_profile_revision"] != PROFILE or run["conversation_id"] is not None:
+            raise LostLeaseError("Tool finalization profile changed")
+        step_attempt = (await session.execute(text("""
+            SELECT attempt FROM runtime.run_steps WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r
+              AND step_key='tool' AND status='running' ORDER BY attempt DESC LIMIT 1 FOR UPDATE
+        """), params)).scalar_one_or_none()
+        await bind_checkpoint_scope(session, lease)
+        checkpoint = (await session.execute(text("""
+            SELECT checkpoint_id FROM runtime.graph_checkpoints WHERE tenant_id=:t
+              AND workspace_id=:w AND run_id=:r AND checkpoint_id=:head AND revision=:revision
+        """), {**params, "head": verified.checkpoint_id, "revision": run["checkpoint_revision"]})).scalar_one_or_none()
+        operation = (await session.execute(text("""
+            SELECT result_ref,result_sha256,result_size_bytes FROM runtime.tool_operations
+            WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r AND id=:operation
+              AND step_key='tool' AND owner_job_id=:j AND owner_attempt=:step_attempt
+              AND actor_id=:u AND grant_id_snapshot=:grant AND tool_version_id=:version
+              AND request_hash=:request AND status='succeeded'
+              AND NOT EXISTS (SELECT 1 FROM ops.model_reservations b
+                  WHERE b.tenant_id=:t AND b.workspace_id=:w AND b.run_id=:r)
+            FOR SHARE
+        """), {
+            **params, "operation": UUID(verified.operation_id), "grant": UUID(verified.grant_id),
+            "version": UUID(verified.tool_version_id), "request": verified.request_hash,
+            "step_attempt": step_attempt,
+        })).one_or_none()
+        if checkpoint is None or operation is None or tuple(operation) != (
+            verified.receipt_ref, verified.receipt_sha256, verified.receipt_size_bytes
+        ):
+            raise LostLeaseError("Tool receipt or checkpoint changed")
+        now = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+        if (
+            now >= min(run["effective_deadline"], run["authority_expires_at"])
+            or principal.token_expires_at is None or now.timestamp() >= principal.token_expires_at
+            or not is_lease_fence_valid(
+                job, worker_id=lease.leased_by, lease_token=UUID(lease.lease_token),
+                attempt=lease.attempt, db_now=now,
+            )
+        ):
+            raise LostLeaseError("Tool result fence expired after lock wait")
+        return await self._commit_result(
+            session, params, run, lease, principal, verified, now, "tool", step_attempt
+        )

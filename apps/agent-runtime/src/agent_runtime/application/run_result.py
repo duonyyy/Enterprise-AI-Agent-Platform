@@ -52,3 +52,16 @@ class VerifiedFinalization:
     model_config_id: str
     requested_provider: str
     requested_model: str
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedToolFinalization:
+    output: ResultPointer
+    checkpoint_id: str
+    operation_id: str
+    receipt_sha256: str
+    receipt_ref: str
+    receipt_size_bytes: int
+    grant_id: str
+    tool_version_id: str
+    request_hash: str
