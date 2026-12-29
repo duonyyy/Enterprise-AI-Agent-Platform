@@ -1373,30 +1373,78 @@ paths:
           $ref: '#/components/responses/AgentUnavailable'
   /v1/workspaces/{workspace_id}/approvals:
     get:
-      summary: List pending approval requests
-      security:
-        - SessionCookie: []
-        - BearerAuth: []
-      parameters: [{ name: workspace_id, in: path, required: true, schema: { type: string, format: uuid } }]
-      responses:
-        '200': { description: Success }
-        '401': { description: Missing, invalid, expired, or revoked credentials }
-        '403': { description: Workspace access denied or insufficient permissions }
-        '503': { description: Authorization or session store temporarily unavailable }
-  /v1/workspaces/{workspace_id}/approvals/{approval_id}/decision:
-    post:
-      summary: Submit CAS approval decision
+      summary: List pending approvals the caller may review
+      operationId: listApprovals
       security:
         - SessionCookie: []
         - BearerAuth: []
       parameters:
-        - { name: workspace_id, in: path, required: true, schema: { type: string, format: uuid } }
-        - { name: approval_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/WorkspaceId'
       responses:
-        '200': { description: Decision committed }
+        '200':
+          description: Pending approval summaries visible to the caller
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/ApprovalSummary' } }
         '401': { description: Missing, invalid, expired, or revoked credentials }
         '403': { description: Workspace access denied or insufficient permissions }
         '503': { description: Authorization or session store temporarily unavailable }
+  /v1/workspaces/{workspace_id}/approvals/{approval_id}:
+    get:
+      summary: Read a verified approval preview
+      operationId: getApprovalPreview
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/ApprovalId'
+      responses:
+        '200':
+          description: Exact business action derived from the verified scoped intent
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalPreview' }
+        '401': { description: Missing, invalid, expired, or revoked credentials }
+        '403': { description: Workspace access denied or insufficient permissions }
+        '404': { description: Approval unavailable to caller }
+        '409': { description: Intent, action, or authority no longer matches }
+        '410': { description: Approval window elapsed }
+        '422': { description: Invalid path value }
+        '503': { description: A required dependency is temporarily unavailable }
+  /v1/workspaces/{workspace_id}/approvals/{approval_id}/decision:
+    post:
+      summary: Submit a decision against the exact reviewed revision and action
+      operationId: submitApprovalDecision
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/ApprovalId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../jsonschema/approval-decision.v1.schema.json' }
+            example:
+              decision: APPROVED
+              expected_action_hash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              expected_revision: 1
+      responses:
+        '200':
+          description: Committed decision or exact replay of that decision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalDecisionReceipt' }
+        '401': { description: Missing, invalid, expired, or revoked credentials }
+        '403': { description: Workspace access denied or insufficient permissions }
+        '404': { description: Approval unavailable to caller }
+        '409': { description: Conflicting revision, action, or decision }
+        '410': { description: Approval window elapsed }
+        '413': { description: Request body exceeds the accepted size }
+        '422': { description: Invalid decision request }
+        '503': { description: Dependency unavailable or commit outcome unavailable }
   /v1/workspaces/{workspace_id}/models:
     get:
       summary: List model configurations in workspace
@@ -4871,6 +4919,11 @@ components:
       in: path
       required: true
       schema: {type: string, format: uuid}
+    ApprovalId:
+      name: approval_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     AgentId:
       name: agent_id
       in: path
@@ -4887,6 +4940,61 @@ components:
       required: true
       schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
   schemas:
+    ApprovalSummary:
+      type: object
+      additionalProperties: false
+      required: [id, run_id, step_key, action_hash, status, approver_role, revision, expires_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        step_key: { type: string, minLength: 1 }
+        action_hash: { type: string, minLength: 64, maxLength: 64, pattern: '^[a-f0-9]{64}$' }
+        status: { const: pending }
+        approver_role: { enum: [operator, owner] }
+        revision: { type: integer, minimum: 1, maximum: 2147483647 }
+        expires_at: { type: string, format: date-time, pattern: 'Z$' }
+        created_at: { type: string, format: date-time, pattern: 'Z$' }
+    ApprovalPreview:
+      type: object
+      additionalProperties: false
+      required: [approval_id, run_id, initiator_id, tool_version_id, tool_key, tool_version, risk,
+                 action_hash, revision, expires_at, target_alias, environment, arguments]
+      properties:
+        approval_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        initiator_id: { type: string, format: uuid }
+        tool_version_id: { type: string, format: uuid }
+        tool_key: { type: string, pattern: '^[a-z0-9_-]{1,64}$' }
+        tool_version: { type: integer, minimum: 1, maximum: 2147483647 }
+        risk: { enum: [read, write, high_impact] }
+        action_hash: { type: string, minLength: 64, maxLength: 64, pattern: '^[a-f0-9]{64}$' }
+        revision: { type: integer, minimum: 1, maximum: 2147483647 }
+        expires_at: { type: string, format: date-time, pattern: 'Z$' }
+        target_alias: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+        environment: { const: test }
+        arguments:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [itemCode]
+              properties:
+                itemCode: { const: DEMO-01 }
+            - type: object
+              additionalProperties: false
+              required: [itemCode, quantity]
+              properties:
+                itemCode: { const: DEMO-01 }
+                quantity: { type: integer, minimum: 1, maximum: 10 }
+    ApprovalDecisionReceipt:
+      type: object
+      additionalProperties: false
+      required: [approval_id, status, decided_by, action_hash, revision]
+      properties:
+        approval_id: { type: string, format: uuid }
+        status: { enum: [APPROVED, REJECTED] }
+        decided_by: { type: string, format: uuid }
+        action_hash: { type: string, minLength: 64, maxLength: 64, pattern: '^[a-f0-9]{64}$' }
+        revision: { type: integer, minimum: 2, maximum: 2147483647 }
     CreateTool:
       additionalProperties: false
       properties:

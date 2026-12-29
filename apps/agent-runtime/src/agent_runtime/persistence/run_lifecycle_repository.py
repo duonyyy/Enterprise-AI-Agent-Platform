@@ -16,7 +16,19 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from platform_common.approval_lifecycle import (
+    ApprovalConflict,
+    close_waiting,
+    lock_approval,
+    lock_run_job,
+    lock_step,
+    processing_cutoff,
+)
+from platform_common.approval_lifecycle import (
+    clock as approval_clock,
+)
 from platform_common.event_bus import PostgresOutboxEventBus
+from platform_common.execution import EFFECTIVE_EXECUTION_DEADLINE
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -170,11 +182,11 @@ class RunLifecycleRepository:
             (
                 await session.execute(
                     text(
-                        """
+                        f"""
                         SELECT id, agent_version_id, conversation_id, initiated_by, status,
                                request_sha256, input_ref, input_sha256, input_size_bytes,
                                created_at, queue_expires_at, finished_at, trace_id, next_event_seq,
-                               started_at, execution_deadline_at
+                               started_at, ({EFFECTIVE_EXECUTION_DEADLINE}) AS execution_deadline_at, tool_profile_revision
                         FROM runtime.runs
                         WHERE tenant_id = :tenant_id
                           AND workspace_id = :workspace_id
@@ -223,10 +235,44 @@ class RunLifecycleRepository:
 
         # 4. In-flight state check: 409 conflict
         if status == "waiting_approval":
-            raise RunLifecycleConflictError(
-                "Legacy approval execution is unsupported",
-                code="execution_capability_unsupported",
-            )
+            if run_row["tool_profile_revision"] != "tool_action_v1":
+                raise RunLifecycleConflictError(
+                    "Legacy approval execution is unsupported",
+                    code="execution_capability_unsupported",
+                )
+            scope = {"tenant": t_uuid, "workspace": w_uuid, "run": r_uuid}
+            try:
+                run, job = await lock_run_job(session, scope)
+                candidate = (await session.execute(
+                    text("""
+                        SELECT id,step_key FROM runtime.approval_requests
+                        WHERE tenant_id=:tenant AND workspace_id=:workspace AND run_id=:run
+                          AND tool_version_id IS NOT NULL
+                    """), scope,
+                )).mappings().one_or_none()
+                if candidate is None:
+                    raise ApprovalConflict("Parked approval unavailable")
+                step = await lock_step(session, scope, candidate["step_key"], job["approval_attempt_base"])
+                approval = await lock_approval(session, scope, candidate["id"])
+                now = await approval_clock(session)
+                cutoff = approval["expires_at"]
+                if approval["status"] == "approved":
+                    cutoff = min(cutoff, processing_cutoff(run))
+                if is_system_maintenance and now < cutoff:
+                    return CancelRunResult(run_id=run_id, status=status, changed=False, disposition="already_terminal")
+                outcome = "timed_out" if now >= cutoff else "cancelled"
+                if not dry_run:
+                    await close_waiting(
+                        session, self._outbox, scope, run, job, step, approval, now, outcome, actor_subject
+                    )
+                return CancelRunResult(
+                    run_id=run_id, status=outcome, changed=not dry_run,
+                    disposition="execution_expired" if outcome == "timed_out" else "cancelled",
+                )
+            except ApprovalConflict:
+                raise RunLifecycleConflictError(
+                    "Approval changed during cancellation", code="run_state_conflict",
+                ) from None
 
         # 5. Canonical vs legacy receipt check
         if run_row["request_sha256"] is None or run_row["queue_expires_at"] is None:

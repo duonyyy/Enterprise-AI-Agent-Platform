@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from uuid import UUID
 
+from platform_common.approval_test_reader import ApprovalTestReaderSettings
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,6 +17,7 @@ class RuntimeSettings(BaseSettings):
         default="development", validation_alias=AliasChoices("ENVIRONMENT", "ENV")
     )
     database_url: str = ""
+    tool_approval_test_reader: ApprovalTestReaderSettings | None = None
     redis_url: str = "redis://127.0.0.1:6379/0"
     auth_store_type: str = "redis"
     redis_socket_timeout_seconds: float = 2.0

@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlparse
 from uuid import UUID
 
 from platform_common.execution import (
+    EFFECTIVE_EXECUTION_DEADLINE,
     AsyncJobExecutor,
     AsyncRunExecutor,
     ExecutionCommand,
@@ -449,7 +450,7 @@ class JobWorker:
 
             # 3. Candidate job selection with SKIP LOCKED on runtime.jobs only
             result = connection.execute(
-                text("""
+                text(f"""
                     WITH candidate AS (
                         SELECT j.id
                         FROM runtime.jobs AS j
@@ -463,7 +464,16 @@ class JobWorker:
                           AND j.job_type = ANY(:claimable_types)
                           AND j.knowledge_operation_kind IS NULL
                           AND j.available_at <= clock_timestamp()
-                          AND j.attempt < LEAST(j.max_attempts, :max_attempts)
+                          AND (r.tool_profile_revision IS NULL OR (
+                              r.approval_wait_started_at IS NULL
+                              AND j.approval_attempt_base IS NULL
+                              AND j.resume_decision_id IS NULL
+                          ))
+                          AND j.attempt < CASE
+                              WHEN r.tool_profile_revision = 'tool_action_v1'
+                                  THEN LEAST(j.max_attempts, :max_attempts, 3)
+                              ELSE LEAST(j.max_attempts, :max_attempts)
+                          END
                           AND (
                               NOT :require_authority OR j.job_type <> 'run'
                               OR (r.execution_authority_ciphertext IS NOT NULL
@@ -478,7 +488,7 @@ class JobWorker:
                               )
                               OR (
                                   r.status = 'running'
-                                  AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at > clock_timestamp())
+                                  AND (({EFFECTIVE_EXECUTION_DEADLINE}) IS NULL OR ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp())
                               )
                           )
                         ORDER BY j.available_at, j.id

@@ -176,15 +176,31 @@ export interface ApprovalRequest {
   created_at: string;
 }
 
+export interface ApprovalPreview {
+  approval_id: string;
+  run_id: string;
+  initiator_id: string;
+  tool_version_id: string;
+  tool_key: string;
+  tool_version: number;
+  risk: "read" | "write" | "high_impact";
+  action_hash: string;
+  revision: number;
+  expires_at: string;
+  target_alias: string;
+  environment: "test";
+  arguments: { itemCode: "DEMO-01"; quantity?: number };
+}
+
 export interface DecisionInputDTO {
-  decision: "approved" | "rejected";
+  decision: "APPROVED" | "REJECTED";
   expected_action_hash: string;
-  decision_reason?: string;
+  expected_revision: number;
 }
 
 export interface DecisionResponse {
   approval_id: string;
-  status: string;
+  status: "APPROVED" | "REJECTED";
   decided_by: string;
   action_hash: string;
   revision: number;
@@ -1071,6 +1087,17 @@ export class ControlApiClientV2 {
         method: "GET",
         signal,
       }
+    );
+  }
+
+  async getApprovalPreview(
+    workspaceId: string,
+    approvalId: string,
+    signal?: AbortSignal
+  ): Promise<ApprovalPreview> {
+    return this.request<ApprovalPreview>(
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/approvals/${encodeURIComponent(approvalId)}`,
+      { method: "GET", signal },
     );
   }
 

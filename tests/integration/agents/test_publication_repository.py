@@ -1143,7 +1143,7 @@ def test_rf04_03_promote_and_rollback_reject_tool_mutated_to_unsupported_mcp_rea
                         (env["deps"]["tool_id"],),
                     )
 
-                assert run_migrations(env["owner_url"]) == ["0027", "0028"]
+                assert run_migrations(env["owner_url"]) == ["0027", "0028", "0029"]
                 with (
                     psycopg.connect(env["owner_url"]) as conn,
                     pytest.raises(psycopg.errors.CheckViolation),

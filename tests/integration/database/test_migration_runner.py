@@ -40,7 +40,7 @@ def test_fresh_migration_bootstrap_and_technical_table(
             "SELECT version, name, checksum, applied_by FROM public.schema_migrations ORDER BY version"
         )
         rows = cur.fetchall()
-        assert len(rows) == 28
+        assert len(rows) == 29
         assert rows[0][0] == "0001"
         assert rows[0][1] == "0001_baseline.sql"
         assert rows[1][0] == "0002"
@@ -84,6 +84,7 @@ def test_fresh_migration_bootstrap_and_technical_table(
         assert rows[25][:2] == ("0026", "0026_knowledge_compaction_annotations.sql")
         assert rows[26][:2] == ("0027", "0027_tool_grant_revision.sql")
         assert rows[27][:2] == ("0028", "0028_tool_grant_writer.sql")
+        assert rows[28][:2] == ("0029", "0029_tool_approval_lifecycle.sql")
 
         # Baseline plus the reviewed forward deltas.
         cur.execute(
@@ -180,6 +181,7 @@ def test_migration_upgrade_preserves_data(isolated_database, tmp_path):
         "0026",
         "0027",
         "0028",
+        "0029",
     ]
     with psycopg.connect(db_url) as conn:
         assert conn.execute(
@@ -278,6 +280,7 @@ def test_migration_advisory_locking(isolated_database):
         "0026",
         "0027",
         "0028",
+        "0029",
     ]
 
 
@@ -329,6 +332,7 @@ def test_check_and_dry_run_do_not_create_history(isolated_database):
         "0026",
         "0027",
         "0028",
+        "0029",
     ]
     from run_migrations import MigrationError
 
@@ -394,3 +398,30 @@ def test_sql_smoke_runs_as_restricted_app_role(migrated_database):
     smoke = Path(__file__).resolve().parents[3] / "database/tests/0002_smoke.sql"
     with psycopg.connect(migrated_database["app_url"], autocommit=True) as conn:
         conn.execute(smoke.read_text(encoding="utf-8-sig"))
+
+
+@pytest.mark.integration
+def test_0029_upgrades_0028_and_keeps_workspace_rls(isolated_database, tmp_path):
+    migrations = Path(__file__).resolve().parents[3] / "database/migrations"
+    for path in sorted(migrations.glob("*.sql")):
+        if path.name.startswith("0029_"):
+            break
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+    owner = isolated_database["owner_url"]
+    assert run_migrations(owner, tmp_path)[-1] == "0028"
+    assert run_migrations(owner, migrations) == ["0029"]
+    assert run_migrations(owner, migrations) == []
+
+    with psycopg.connect(isolated_database["app_url"]) as connection:
+        policies = connection.execute("""
+            SELECT tablename, permissive, roles FROM pg_policies
+            WHERE schemaname='runtime' AND policyname IN (
+                'approval_request_workspace_scope','approval_decision_workspace_scope')
+            ORDER BY tablename
+            """).fetchall()
+        assert policies == [
+            ("approval_decisions", "RESTRICTIVE", ["platform_app"]),
+            ("approval_requests", "RESTRICTIVE", ["platform_app"]),
+        ]
+        assert connection.execute("SELECT count(*) FROM runtime.approval_requests").fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM runtime.approval_decisions").fetchone() == (0,)

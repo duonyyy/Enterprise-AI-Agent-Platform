@@ -1,13 +1,14 @@
 import asyncio
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from platform_common.approval_test_reader import approval_test_reader
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -15,7 +16,7 @@ from control_api.core.database import engine
 from control_api.core.errors import RepositoryUnavailableError
 from control_api.core.settings import settings
 from control_api.modules.agents.api.router import router as agents_router
-from control_api.modules.tools.router import router as tools_router
+from control_api.modules.approvals.lifecycle import ApprovalAccess
 from control_api.modules.approvals.router import router as approvals_router
 from control_api.modules.identity.api.router import router as identity_router
 from control_api.modules.identity.models.errors import SessionExpiredError
@@ -24,6 +25,7 @@ from control_api.modules.knowledge.api.router import router as knowledge_router
 from control_api.modules.mcp.api.router import router as mcp_router
 from control_api.modules.models.api.router import router as models_router
 from control_api.modules.skills.api.router import router as skills_router
+from control_api.modules.tools.router import router as tools_router
 from control_api.modules.workspaces.api.invitation_accept_router import (
     router as invitation_accept_router,
 )
@@ -32,24 +34,32 @@ from control_api.modules.workspaces.api.router import router as workspaces_route
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    if not settings.knowledge_retrieval_enabled:
-        yield
-        return
-    from agent_runtime.knowledge_api import RuntimeSettings, model_gateway_resources
-
-    config = RuntimeSettings()
-    if (
-        not config.model_gateway_config_path
-        or not config.e5_model_snapshot
-        or not settings.knowledge_qdrant_url
-    ):
-        raise ValueError("Knowledge retrieval requires provisioned E5 and Qdrant")
-    async with model_gateway_resources(config) as gateway:
-        application.state.knowledge_gateway = gateway
-        try:
+    async with AsyncExitStack() as stack:
+        if settings.tool_approval_test_reader is not None:
+            reader, parents = await stack.enter_async_context(approval_test_reader(
+                settings.tool_approval_test_reader, environment=settings.environment,
+                service="control-api", redis_url=settings.redis_url,
+            ))
+            application.state.tool_approval_access = ApprovalAccess(reader, parents)
+            stack.callback(delattr, application.state, "tool_approval_access")
+        if not settings.knowledge_retrieval_enabled:
             yield
-        finally:
-            del application.state.knowledge_gateway
+            return
+        from agent_runtime.knowledge_api import RuntimeSettings, model_gateway_resources
+
+        config = RuntimeSettings()
+        if (
+            not config.model_gateway_config_path
+            or not config.e5_model_snapshot
+            or not settings.knowledge_qdrant_url
+        ):
+            raise ValueError("Knowledge retrieval requires provisioned E5 and Qdrant")
+        async with model_gateway_resources(config) as gateway:
+            application.state.knowledge_gateway = gateway
+            try:
+                yield
+            finally:
+                del application.state.knowledge_gateway
 
 
 app = FastAPI(title=settings.app_name, version="2.0.0", lifespan=lifespan)

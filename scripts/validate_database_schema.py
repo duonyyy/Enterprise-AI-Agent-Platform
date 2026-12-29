@@ -43,6 +43,7 @@ EXPECTED_MIGRATIONS: Final[tuple[str, ...]] = (
     "0026_knowledge_compaction_annotations.sql",
     "0027_tool_grant_revision.sql",
     "0028_tool_grant_writer.sql",
+    "0029_tool_approval_lifecycle.sql",
 )
 
 APPROVED_DELTA_TABLES: Final[frozenset[str]] = frozenset({"iam.workspace_invitations"})

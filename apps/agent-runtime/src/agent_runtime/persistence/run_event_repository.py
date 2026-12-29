@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
+from platform_common.run_event_append import persist_run_event
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -188,49 +188,10 @@ class RunEventRepository:
                 code="sequence_overflow",
             )
 
-        # 2. Strict allowlist projection before database write
         projected_payload = project_event_data(event_type, data)
-        event_id = str(uuid4())
         resolved_trace = trace_id or run_row["trace_id"]
-
-        # 3. Insert into runtime.run_events
-        insert_result = await session.execute(
-            text("""
-                INSERT INTO runtime.run_events (
-                    id, tenant_id, workspace_id, run_id, sequence, event_type, redacted_payload, created_at
-                ) VALUES (
-                    :event_id, :tenant_id, :workspace_id, :run_id, :sequence, :event_type,
-                    CAST(:redacted_payload AS jsonb), clock_timestamp()
-                )
-                RETURNING created_at
-            """),
-            {
-                "event_id": UUID(event_id),
-                "tenant_id": t_uuid,
-                "workspace_id": w_uuid,
-                "run_id": r_uuid,
-                "sequence": allocated_seq,
-                "event_type": event_type,
-                "redacted_payload": json.dumps(
-                    projected_payload, sort_keys=True, separators=(",", ":")
-                ),
-            },
-        )
-
-        # 4. Increment next_event_seq
-        await session.execute(
-            text("""
-                UPDATE runtime.runs
-                SET next_event_seq = next_event_seq + 1
-                WHERE tenant_id = :tenant_id
-                  AND workspace_id = :workspace_id
-                  AND id = :run_id
-            """),
-            {
-                "tenant_id": t_uuid,
-                "workspace_id": w_uuid,
-                "run_id": r_uuid,
-            },
+        event_id, created_at = await persist_run_event(
+            session, t_uuid, w_uuid, r_uuid, allocated_seq, event_type, projected_payload
         )
 
         row_dict = {
@@ -239,7 +200,7 @@ class RunEventRepository:
             "workspace_id": workspace_id,
             "sequence": allocated_seq,
             "event_type": event_type,
-            "created_at": insert_result.scalar_one(),
+            "created_at": created_at,
             "projected_data": projected_payload,
             "trace_id": resolved_trace,
         }
