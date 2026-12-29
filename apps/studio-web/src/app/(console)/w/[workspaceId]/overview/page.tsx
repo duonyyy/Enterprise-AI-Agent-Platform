@@ -1,15 +1,13 @@
 "use client";
 
+import { useParams } from "next/navigation";
+
 import React from "react";
 import Link from "next/link";
 import { PageHeader } from "@enterprise/ui";
 
-export default function OverviewPage({
-  params,
-}: {
-  params: { workspaceId: string };
-}) {
-  const workspaceId = params.workspaceId;
+export default function OverviewPage() {
+  const { workspaceId } = useParams<{ workspaceId: string }>();
 
   return (
     <div>

@@ -1077,12 +1077,26 @@
               "const": "2026.9.29"
             },
             "tokenizers": {
-              "const": "0.22.2"
+              "type": "string"
             },
             "transformers": {
-              "const": "5.10.2"
+              "type": "string"
             }
           },
+          "oneOf": [
+            {
+              "properties": {
+                "tokenizers": {"const": "0.22.2"},
+                "transformers": {"const": "5.10.2"}
+              }
+            },
+            {
+              "properties": {
+                "tokenizers": {"const": "0.23.3"},
+                "transformers": {"const": "5.25.0"}
+              }
+            }
+          ],
           "required": [
             "markdown-it-py",
             "regex",

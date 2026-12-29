@@ -115,8 +115,8 @@ jobs:
           expected = {
               "markdown-it-py": "4.2.0",
               "regex": "2026.9.29",
-              "tokenizers": "0.22.2",
-              "transformers": "5.10.2",
+              "tokenizers": "0.23.3",
+              "transformers": "5.25.0",
               "confluent-kafka": "2.15.0",
           }
           for package, pinned in expected.items():
@@ -136,7 +136,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core
-          uv run --all-packages --extra text-processing --extra kafka-pilot python scripts/prepare_knowledge_ci.py --context default
+          uv run --all-packages --extra text-processing --extra kafka-pilot python scripts/prepare_knowledge_ci.py --context default --rebuild-tokenizer-images
 
       - name: Validate compilation and database definitions
         run: |
@@ -175,6 +175,8 @@ jobs:
           path: |
             artifacts/evidence/ci-tests.xml
             artifacts/evidence/full-acceptance/revision.json
+            artifacts/evidence/step08c-ci-rebuilt-tokenizers/text/image.json
+            artifacts/evidence/step08c-ci-rebuilt-tokenizers/office/image.json
           if-no-files-found: warn
           retention-days: 7
 

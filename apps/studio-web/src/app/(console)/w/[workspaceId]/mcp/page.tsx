@@ -1,14 +1,12 @@
 "use client";
 
+import { useParams } from "next/navigation";
+
 import React from "react";
 import { PageHeader, EmptyState } from "@enterprise/ui";
 
-export default function McpPage({
-  params,
-}: {
-  params: { workspaceId: string };
-}) {
-  const workspaceId = params.workspaceId;
+export default function McpPage() {
+  const { workspaceId } = useParams<{ workspaceId: string }>();
 
   return (
     <div>

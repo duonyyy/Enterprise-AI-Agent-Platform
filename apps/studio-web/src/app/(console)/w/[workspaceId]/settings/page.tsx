@@ -1,5 +1,7 @@
 "use client";
 
+import { useParams } from "next/navigation";
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ADMIN_MANAGEABLE_WORKSPACE_ROLES,
@@ -58,12 +60,8 @@ function formatJoinedAt(iso: string): string {
   }
 }
 
-export default function SettingsPage({
-  params,
-}: {
-  params: { workspaceId: string };
-}) {
-  const workspaceId = params.workspaceId;
+export default function SettingsPage() {
+  const { workspaceId } = useParams<{ workspaceId: string }>();
   const {
     currentUser,
     currentWorkspace,

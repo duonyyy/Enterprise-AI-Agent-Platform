@@ -1,5 +1,6 @@
 """Approved canonical schema and plaintext semantics; no grant authentication fixture."""
 
+import copy
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -58,29 +59,56 @@ def grant():
     }
 
 
+def definition_digest(definitions):
+    canonical = json.dumps(definitions, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def pre_tokenizer_upgrade_definitions():
+    definitions = copy.deepcopy(processing_schema()["$defs"])
+    dependencies = definitions["ProfilePin"]["properties"]["dependencies"]
+    legacy, _patched = dependencies.pop("oneOf")
+    dependencies["properties"].update(legacy["properties"])
+    return definitions
+
+
 def test_promoted_schema_preserves_all_approved_definition_shapes():
     root = processing_schema()
     Draft202012Validator.check_schema(root)
-    # Public tests must not require private docs. The approved definitions have
-    # an independently pinned canonical digest below; no private file is loaded.
     assert root["$id"] == "urn:eap:knowledge-processing:v1"
-    # KN-C3-DELTA rev1.1 and approved KN-C5-INTEGRATION rev1.0 are additive;
-    # exact reverse projections below preserve the previous qualified shapes.
     assert len(root["$defs"]) == 31
-    assert (
-        hashlib.sha256(
-            json.dumps(
-                root["$defs"], sort_keys=True, separators=(",", ":"), ensure_ascii=False
-            ).encode()
-        ).hexdigest()
-        == "7bc17e8e9982647e8011c5f77adc595802664e7e27dc9a2b551d4d9426ff6ca2"
+    # Pin the approved tokenizer delta and independently verify the previous shape.
+    assert definition_digest(root["$defs"]) == (
+        "f711e94bb5ef2822bbf82e61e96819042430babdc04678bf4b737876a369774b"
+    )
+    assert definition_digest(pre_tokenizer_upgrade_definitions()) == (
+        "7bc17e8e9982647e8011c5f77adc595802664e7e27dc9a2b551d4d9426ff6ca2"
     )
 
 
-def pre_ocr_definitions():
-    import copy
+@pytest.mark.parametrize(
+    ("transformers", "tokenizers", "valid"),
+    [
+        ("5.10.2", "0.22.2", True),
+        ("5.25.0", "0.23.3", True),
+        ("5.10.2", "0.23.3", False),
+        ("5.25.0", "0.22.2", False),
+    ],
+)
+def test_profile_pin_requires_a_matching_tokenizer_version_pair(transformers, tokenizers, valid):
+    dependencies = processing_schema()["$defs"]["ProfilePin"]["properties"]["dependencies"]
+    validator = Draft202012Validator(dependencies)
+    versions = {
+        "transformers": transformers,
+        "tokenizers": tokenizers,
+        "markdown-it-py": "4.2.0",
+        "regex": "2026.9.29",
+    }
+    assert validator.is_valid(versions) is valid
 
-    definitions = copy.deepcopy(processing_schema()["$defs"])
+
+def pre_ocr_definitions():
+    definitions = pre_tokenizer_upgrade_definitions()
     for name in (
         "PdfOcrLocator",
         "OcrWordObservation",

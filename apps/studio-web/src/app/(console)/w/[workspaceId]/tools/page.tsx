@@ -1,14 +1,12 @@
 "use client";
 
+import { useParams } from "next/navigation";
+
 import React from "react";
 import { PageHeader, EmptyState } from "@enterprise/ui";
 
-export default function ToolsPage({
-  params,
-}: {
-  params: { workspaceId: string };
-}) {
-  const workspaceId = params.workspaceId;
+export default function ToolsPage() {
+  const { workspaceId } = useParams<{ workspaceId: string }>();
 
   return (
     <div>

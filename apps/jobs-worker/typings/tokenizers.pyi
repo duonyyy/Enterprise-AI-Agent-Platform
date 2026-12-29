@@ -1,4 +1,4 @@
-"""Minimal API surface used from tokenizers==0.22.2 (package has no py.typed)."""
+"""Minimal API surface used from tokenizers==0.23.3 (package has no py.typed)."""
 
 class Encoding:
     ids: list[int]

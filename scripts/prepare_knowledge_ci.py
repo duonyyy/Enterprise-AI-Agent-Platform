@@ -10,13 +10,19 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
+import sys
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tests/fixtures/knowledge-ci-resources.json"
+TOKENIZER_IMAGES = {
+    "text": "C2_TEXT_EVIDENCE_DIR",
+    "office": "C3_OFFICE_EVIDENCE_DIR",
+}
 
 
 def download(url: str, destination: Path, size: int, digest: str) -> None:
@@ -76,7 +82,43 @@ def restore_data(archive: Path, files: list[dict[str, object]], root: Path) -> N
                 destination.write_bytes(content)
 
 
-def prepare(cache: Path, *, context: str, load_images: bool = True) -> dict[str, str]:
+def build_tokenizer_images(docker: list[str], evidence: Path) -> dict[str, str]:
+    snapshot = ROOT / "artifacts/step08c2-assets/614241f622f53c4eeff9890bdc4f31cfecc418b3"
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "infra/knowledge-office/prepare_context.py"),
+            "--snapshot",
+            str(snapshot),
+        ],
+        check=True,
+    )
+    evidence.mkdir(parents=True, exist_ok=True)
+    images = {}
+    for name, key in TOKENIZER_IMAGES.items():
+        iidfile = evidence / f"{name}.iid"
+        iidfile.unlink(missing_ok=True)
+        subprocess.run(
+            [*docker, "build", "--iidfile", str(iidfile), str(ROOT / f"infra/knowledge-{name}")],
+            check=True,
+        )
+        identity = iidfile.read_text(encoding="utf-8").strip()
+        observed = subprocess.check_output(
+            [*docker, "image", "inspect", "--format", "{{.Id}}", identity],
+            text=True,
+            timeout=30,
+        ).strip()
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", observed):
+            raise ValueError("Invalid rebuilt Docker image identity")
+        images[key] = observed
+    return images
+
+
+def prepare(
+    cache: Path, *, context: str, load_images: bool = True, rebuild_tokenizer_images: bool = False
+) -> dict[str, str]:
+    if rebuild_tokenizer_images and not load_images:
+        raise ValueError("Rebuilding tokenizer images requires Docker image loading")
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     cache.mkdir(parents=True, exist_ok=True)
     base = (
@@ -86,6 +128,8 @@ def prepare(cache: Path, *, context: str, load_images: bool = True) -> dict[str,
     )
     docker = ["docker", "--context", context]
     for asset in manifest["assets"]:
+        if rebuild_tokenizer_images and asset["name"] in ("text.tar.gz", "office.tar.gz"):
+            continue
         path = cache / asset["name"]
         print("Verifying", path.name, flush=True)
         download(base + asset["name"], path, asset["bytes"], asset["sha256"])
@@ -103,11 +147,18 @@ def prepare(cache: Path, *, context: str, load_images: bool = True) -> dict[str,
         else:
             restore_data(path, manifest["files"], ROOT)
     evidence = ROOT / "artifacts/evidence/step08c-ci"
+    rebuilt_images = {}
+    if rebuild_tokenizer_images:
+        evidence = evidence.with_name("step08c-ci-rebuilt-tokenizers")
+        rebuilt_images = build_tokenizer_images(docker, evidence)
     env = {"DOCKER_CONTEXT": context, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     for key, resource in manifest["evidence"].items():
         directory = evidence / resource["directory"]
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "image.json").write_text(json.dumps(resource["image"]), encoding="utf-8")
+        image = resource["image"]
+        if key in rebuilt_images:
+            image = {**image, "Id": rebuilt_images[key]}
+        (directory / "image.json").write_text(json.dumps(image), encoding="utf-8")
         env[key] = str(directory)
     env["C6_GOLD_DIR"] = str(ROOT / "artifacts/evidence/step08c-ci-inputs/gold")
     env["C6_EVIDENCE_DIR"] = str(evidence / "c6")
@@ -131,8 +182,13 @@ def main() -> None:
     parser.add_argument("--context", required=True)
     parser.add_argument("--cache", type=Path, default=ROOT / "artifacts/knowledge-ci-downloads")
     parser.add_argument("--env-json", type=Path)
+    parser.add_argument("--rebuild-tokenizer-images", action="store_true")
     args = parser.parse_args()
-    env = prepare(args.cache, context=args.context)
+    env = prepare(
+        args.cache,
+        context=args.context,
+        rebuild_tokenizer_images=args.rebuild_tokenizer_images,
+    )
     if github_env := os.environ.get("GITHUB_ENV"):
         with Path(github_env).open("a", encoding="utf-8") as target:
             target.writelines(f"{key}={value}\n" for key, value in env.items())

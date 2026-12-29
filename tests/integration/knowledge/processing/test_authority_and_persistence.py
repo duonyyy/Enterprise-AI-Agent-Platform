@@ -254,8 +254,8 @@ def processing_env(environment, redis_resource, monkeypatch):
         "dependencies": {
             "markdown-it-py": "4.2.0",
             "regex": "2026.9.29",
-            "tokenizers": "0.22.2",
-            "transformers": "5.10.2",
+            "tokenizers": "0.23.3",
+            "transformers": "5.25.0",
         },
         "unicode_data_version": unicodedata.unidata_version,
         "passage_prefix": "passage: ",

@@ -1,3 +1,9 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+overrides:
+  'cross-spawn@>=7.0.0 <7.1.1': 7.1.1
+  'glob@>=10.0.0 <10.5.0': 10.5.0
+  'minimatch@>=9.0.0 <9.0.7': 9.0.7
+  'postcss@>=8.0.0 <8.5.35': 8.5.35

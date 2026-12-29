@@ -24,7 +24,8 @@ RUN uv sync --frozen --no-dev --package agent-runtime && \
             --index-url https://download.pytorch.org/whl/cpu \
             "torch==2.12.0+cpu" && \
         uv pip install --python /app/.venv/bin/python --no-cache \
-            "sentence-transformers==5.5.1" "transformers==5.10.2" "rank-bm25==0.2.2"; \
+            "sentence-transformers==5.6.0" "transformers==5.25.0" \
+            "tokenizers==0.23.3" "rank-bm25==0.2.2"; \
     fi && \
     chown -R appuser:appuser /app
 

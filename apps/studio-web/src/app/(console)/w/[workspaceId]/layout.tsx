@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { useParams, usePathname, useRouter } from "next/navigation";
 import { AppShell, NavGroup, WorkspaceItem, BrandIcon, Button } from "@enterprise/ui";
 import { defaultApiClient, CurrentUserResponse, ApiClientError } from "@enterprise/api-client";
 import { WorkspaceSessionProvider } from "./workspace-context";
@@ -47,12 +47,10 @@ function broadcastLogout() {
 
 export default function WorkspaceConsoleLayout({
   children,
-  params,
 }: {
   children: React.ReactNode;
-  params: { workspaceId: string };
 }) {
-  const currentWorkspaceId = params.workspaceId;
+  const { workspaceId: currentWorkspaceId } = useParams<{ workspaceId: string }>();
   const pathname = usePathname() || "";
   const router = useRouter();
 

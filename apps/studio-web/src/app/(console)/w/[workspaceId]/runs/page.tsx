@@ -1,9 +1,10 @@
 import { RunConsole } from "./run-console";
 
-export default function RunsPage({
+export default async function RunsPage({
   params,
 }: {
-  params: { workspaceId: string };
+  params: Promise<{ workspaceId: string }>;
 }) {
-  return <RunConsole workspaceId={params.workspaceId} />;
+  const { workspaceId } = await params;
+  return <RunConsole workspaceId={workspaceId} />;
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   PageHeader, DataTable, StatusBadge, Button, LoadingSkeleton,
   EmptyState, ErrorState, ForbiddenState, Column,
@@ -15,8 +15,9 @@ type InboxState =
   | { status: "forbidden" }
   | { status: "error"; statusCode?: number; requestId?: string };
 
-export default function ApprovalsPage({ params }: { params: { workspaceId: string } }) {
-  return <ApprovalInbox key={params.workspaceId} workspaceId={params.workspaceId} />;
+export default function ApprovalsPage() {
+  const { workspaceId } = useParams<{ workspaceId: string }>();
+  return <ApprovalInbox key={workspaceId} workspaceId={workspaceId} />;
 }
 
 function ApprovalInbox({ workspaceId }: { workspaceId: string }) {
