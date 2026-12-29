@@ -55,8 +55,8 @@ services:
       start_period: 10s
 
   minio:
-    # Build from pinned official source; the old Docker Hub image cannot be pulled.
-    image: enterprise-agent-platform-minio:2025-10-15
+    # Dev/CI S3 fixture with digest-pinned PGSTY SILO and mc.
+    image: enterprise-agent-platform-minio:silo-20261226
     build:
       context: ../minio
       dockerfile: Dockerfile
@@ -71,14 +71,14 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "silo", "healthcheck", "ready"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
 
   minio-init:
-    image: enterprise-agent-platform-minio:2025-10-15
+    image: enterprise-agent-platform-minio:silo-20261226
     container_name: enterprise-minio-init
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}

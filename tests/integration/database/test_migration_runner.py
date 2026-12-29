@@ -40,7 +40,7 @@ def test_fresh_migration_bootstrap_and_technical_table(
             "SELECT version, name, checksum, applied_by FROM public.schema_migrations ORDER BY version"
         )
         rows = cur.fetchall()
-        assert len(rows) == 26
+        assert len(rows) == 28
         assert rows[0][0] == "0001"
         assert rows[0][1] == "0001_baseline.sql"
         assert rows[1][0] == "0002"
@@ -82,6 +82,8 @@ def test_fresh_migration_bootstrap_and_technical_table(
         assert rows[23][:2] == ("0024", "0024_run_knowledge_query.sql")
         assert rows[24][:2] == ("0025", "0025_checkpoint_run_scope.sql")
         assert rows[25][:2] == ("0026", "0026_knowledge_compaction_annotations.sql")
+        assert rows[26][:2] == ("0027", "0027_tool_grant_revision.sql")
+        assert rows[27][:2] == ("0028", "0028_tool_grant_writer.sql")
 
         # Baseline plus the reviewed forward deltas.
         cur.execute(
@@ -176,6 +178,8 @@ def test_migration_upgrade_preserves_data(isolated_database, tmp_path):
         "0024",
         "0025",
         "0026",
+        "0027",
+        "0028",
     ]
     with psycopg.connect(db_url) as conn:
         assert conn.execute(
@@ -272,6 +276,8 @@ def test_migration_advisory_locking(isolated_database):
         "0024",
         "0025",
         "0026",
+        "0027",
+        "0028",
     ]
 
 
@@ -321,6 +327,8 @@ def test_check_and_dry_run_do_not_create_history(isolated_database):
         "0024",
         "0025",
         "0026",
+        "0027",
+        "0028",
     ]
     from run_migrations import MigrationError
 

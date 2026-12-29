@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from agent_contracts.tool_identity import check_version
 from agent_contracts.manifest import (
     CanonicalizationError,
     build_agent_manifest,
@@ -555,7 +556,7 @@ class AgentRepository:
         lock_clause = " FOR SHARE OF tv, t" if for_share else ""
         stmt = text(
             "SELECT tv.id, tv.tool_id, tv.tenant_id, tv.workspace_id, t.tool_key, t.kind, "
-            "       tv.version, tv.risk, tv.sha256, "
+            "       tv.version, tv.risk, tv.sha256, tv.input_schema, tv.output_schema, tv.execution_config, "
             "       EXISTS ( "
             "           SELECT 1 FROM catalog.tool_grants tg "
             "           WHERE tg.tenant_id = tv.tenant_id AND tg.workspace_id = tv.workspace_id "
@@ -581,6 +582,26 @@ class AgentRepository:
             row = result.mappings().one_or_none()
             if row is None:
                 return None
+            config=row["execution_config"]
+            if "schemaVersion" in config or "targetDigest" in config:
+                try:
+                    target=config["target"]
+                    if row["kind"]=="http":
+                        connection_id=UUID(target["connectionId"])
+                        current=(await session.execute(text(
+                            "SELECT config FROM integration.connections WHERE tenant_id=:tenant "
+                            "AND workspace_id=:workspace AND id=:connection AND kind='http' AND status='active'"
+                            + (" FOR SHARE" if for_share else "")
+                        ), {
+                            "tenant": tenant_id,
+                            "workspace": workspace_id,
+                            "connection": connection_id,
+                        })).scalar_one_or_none()
+                        if not current or current!={k:v for k,v in target.items() if k not in {"connectionId","method","path"}}:
+                            raise ValueError("Connection changed")
+                    check_version(dict(row),target)
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    raise AgentValidationError("Invalid immutable tool version",code="dependency_not_permitted") from None
             # Lock the authority grant row that the publish decision relies on,
             # preventing it from being revoked mid-transaction (R04C-02).
             # Fail-closed: verify the grant row was actually locked.
@@ -837,6 +858,7 @@ class AgentRepository:
         operation_key: str,
         request_sha256: str,
         actor_user_id: UUID,
+        can_invoke: bool = False,
         request_id: str | None = None,
         trace_id: str | None = None,
     ) -> PublishResultEntity:
@@ -984,6 +1006,8 @@ class AgentRepository:
 
         # Resolve tool versions (FOR SHARE)
         tool_refs = spec.get("toolRefs") or []
+        if tool_refs and (not can_invoke or caller_role not in {"owner","admin","developer","operator"}):
+            raise AgentAccessDeniedError("Tool invocation permission required")
         resolved_tools: list[ResolvedToolVersion] = []
         seen_tool_version_ids: set[UUID] = set()
         for tool_ref in tool_refs:
@@ -1565,6 +1589,7 @@ class AgentRepository:
         expected_publication_revision: int,
         actor_user_id: UUID,
         caller_roles: list[str],
+        can_invoke: bool = False,
         request_id: str | None = None,
         trace_id: str | None = None,
     ) -> PromoteResultEntity:
@@ -1728,6 +1753,8 @@ class AgentRepository:
             logger.warning("Failed to verify tool bindings (%s)", type(exc).__name__)
             raise AgentDatabaseUnavailableError() from exc
 
+        if tools_res and (not can_invoke or role not in {"owner","admin","developer","operator"}):
+            raise AgentAccessDeniedError("Tool invocation permission required")
         for tr in tools_res:
             tool_kind = str(tr["kind"])
             require_supported_publication_tool(tool_kind)

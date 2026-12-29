@@ -2,9 +2,10 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /** Dedicated stream route: no response buffering/compression and no caller-selected upstream. */
-export async function GET(request: Request, { params }: { params: { runId: string } }): Promise<Response> {
+export async function GET(request: Request, { params }: { params: Promise<{ runId: string }> }): Promise<Response> {
+  const { runId } = await params;
   const requestUrl = new URL(request.url);
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.runId)
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)
     || [...requestUrl.searchParams.keys()].some((key) => key !== "last_event_id")) {
     return Response.json({ detail: { code: "invalid_request" } }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
@@ -28,7 +29,7 @@ export async function GET(request: Request, { params }: { params: { runId: strin
   try {
     const base = new URL(process.env.RUNTIME_API_URL || "http://127.0.0.1:8001");
     if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error("Invalid Runtime config");
-    const upstream = new URL(`/v1/runs/${params.runId}/events`, base);
+    const upstream = new URL(`/v1/runs/${runId}/events`, base);
     upstream.search = requestUrl.search;
     const response = await fetch(upstream, { headers, signal: controller.signal, cache: "no-store", redirect: "error", credentials: "omit" });
     controller.signal.throwIfAborted();

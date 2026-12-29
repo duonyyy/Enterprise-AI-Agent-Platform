@@ -6,6 +6,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -127,7 +128,10 @@ class _FakeRepo(ExecutionRepository):
 
 @asynccontextmanager
 async def _fake_session_factory(t_id: str, w_id: str, role: str | None = None):
-    yield object()
+    # A sealed run with no Tool bindings returns one row from the LEFT JOIN.
+    rows = MagicMock()
+    rows.all.return_value = [(None, None, None, None, datetime.now(UTC))]
+    yield MagicMock(execute=AsyncMock(return_value=rows))
 
 
 def _build_state_owner(

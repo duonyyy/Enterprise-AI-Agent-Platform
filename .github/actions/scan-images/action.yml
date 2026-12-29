@@ -1,0 +1,20 @@
+name: Scan built deployment images
+description: Scan the local MinIO, Control API, Runtime and Worker images
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-security-scanner
+    - name: Scan the same images that passed the Docker build
+      shell: bash
+      run: |
+        silo=enterprise-agent-platform-minio:silo-20261226
+        docker image inspect "$silo" >/dev/null
+        # Report the raw finding and the exact fork revision covered by the vendor fix.
+        trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL \
+          --exit-code 1 --show-suppressed --vex infra/minio/silo.openvex.json "$silo"
+        for image in enterprise-ci-image-check-control-api:latest \
+            enterprise-ci-image-check-agent-runtime:latest \
+            enterprise-ci-image-check-jobs-worker:latest; do
+          docker image inspect "$image" >/dev/null
+          trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 "$image"
+        done

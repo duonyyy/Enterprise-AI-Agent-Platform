@@ -7,7 +7,7 @@ import React, {
   useRef,
   useLayoutEffect,
 } from "react";
-import { useRouter } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useWorkspaceSession } from "../workspace-context";
 import { PageHeader, StatusBadge, Button, StaleBanner } from "@enterprise/ui";
 import {
@@ -37,12 +37,8 @@ interface ToastNotification {
   type: ToastType;
 }
 
-export default function AgentsPage({
-  params,
-}: {
-  params: { workspaceId: string };
-}) {
-  const workspaceId = params.workspaceId || "default";
+export default function AgentsPage() {
+  const { workspaceId } = useParams<{ workspaceId: string }>();
   const router = useRouter();
   const { currentUser } = useWorkspaceSession();
   const actorId = currentUser.user_id;

@@ -658,7 +658,10 @@ def test_actual_repository_guard_blocks_owner_status_or_kind_change(
         try:
             async with factory() as session:
                 await set_rls_context(
-                    session, tenant_id=str(tenant_id), workspace_id=str(workspace_id), user_id=str(user_id)
+                    session,
+                    tenant_id=str(tenant_id),
+                    workspace_id=str(workspace_id),
+                    user_id=str(user_id),
                 )
                 repository = AgentRepository()
                 await repository._verify_active_workspace(
@@ -683,9 +686,25 @@ def test_actual_repository_guard_blocks_owner_status_or_kind_change(
                         owner.execute(statement, (target_id,))
                     owner.rollback()
                 await session.rollback()
-                # The same authorized owner mutation succeeds once producer locks release.
+                # 0027 also enforces Tool identity after the publication lock is released.
                 with psycopg.connect(env["owner_url"]) as owner:
-                    assert owner.execute(statement, (target_id,)).rowcount == 1
+                    if guard == "tool_parent":
+                        with (
+                            pytest.raises(
+                                psycopg.errors.CheckViolation, match="Immutable tool identity"
+                            ),
+                            owner.transaction(),
+                        ):
+                            owner.execute(statement, (target_id,))
+                        assert (
+                            owner.execute(
+                                "UPDATE catalog.tools SET display_name='Renamed' WHERE id=%s",
+                                (target_id,),
+                            ).rowcount
+                            == 1
+                        )
+                    else:
+                        assert owner.execute(statement, (target_id,)).rowcount == 1
         finally:
             await engine.dispose()
 

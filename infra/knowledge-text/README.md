@@ -15,9 +15,9 @@ Generated `code/`, `assets/` and `build_runtime.py` stay ignored. The builder is
 copied from `infra/parser-runtime/build_runtime.py`; edit that source and rerun
 context preparation before every build. Office preparation reuses this copy.
 The reviewed workspace dependency
-versions/wheel hashes are in requirements.lock. Build-only Transformers5.10.2
+versions/wheel hashes are in requirements.lock. Build-only Transformers 5.25.0
 initializes the exact full backend, recorded with original three asset hashes,
-tokenizers0.22.2 and derived backend hash. Runtime restores that complete state;
+tokenizers 0.23.3 and derived backend hash. Runtime restores that complete state;
 raw tokenizer.json alone has different normalization/whitespace behavior.
 No weights, inference, registry pull, HTML rendering or remote link fetch at run.
 

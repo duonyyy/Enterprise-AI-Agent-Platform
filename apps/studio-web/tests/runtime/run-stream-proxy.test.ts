@@ -25,7 +25,7 @@ test("Stream proxy forwards bytes before upstream completes and destroys upstrea
   t.after(() => { if (original === undefined) delete process.env.RUNTIME_API_URL; else process.env.RUNTIME_API_URL = original; });
   const response = await GET(new Request(`http://studio.local/runtime-api/v1/runs/${runId}/events?last_event_id=7`, {
     headers: { Authorization: "Bearer synthetic-only", Cookie: "must-not-forward=1" },
-  }), { params: { runId } });
+  }), { params: Promise.resolve({ runId }) });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("Cache-Control"), "no-store, no-transform");
   const reader = response.body!.getReader();
@@ -35,7 +35,7 @@ test("Stream proxy forwards bytes before upstream completes and destroys upstrea
 
 test("Stream proxy rejects caller URLs/token query and malformed run identity", async () => {
   for (const [id, query] of [["http://foreign.test", ""], [runId, "?token=secret"]]) {
-    const response = await GET(new Request(`http://studio.local/events${query}`), { params: { runId: id! } });
+    const response = await GET(new Request(`http://studio.local/events${query}`), { params: Promise.resolve({ runId: id! }) });
     assert.equal(response.status, 400);
     assert.equal(response.headers.get("Cache-Control"), "no-store");
   }

@@ -1,0 +1,17 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/duonyyy/Enterprise-AI-Agent-Platform/infra/minio/silo-20261226",
+  "author": "Enterprise AI Agent Platform",
+  "timestamp": "2026-12-29T09:08:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {"name": "CVE-2026-39414"},
+      "products": [
+        {"@id": "pkg:golang/github.com/minio/minio@v0.0.0-20261225171949-a5b4d63c3efe"}
+      ],
+      "status": "fixed",
+      "status_notes": "PGSTY SILO retains the MinIO module path. PGSTY completed the S3 Select fix on 2026-06-18. The pinned 2026-12-26 server contains that fix. See https://silo.pgsty.com/blog/security/cve-2026-39414/ and https://silo.pgsty.com/compatibility/versions/."
+    }
+  ]
+}

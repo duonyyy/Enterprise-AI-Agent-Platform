@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -192,7 +193,9 @@ def _create_token(user_id: UUID, issuer: str, subject: str) -> str:
 
 
 @pytest.fixture
-def repo_test_env(isolated_database: dict[str, Any]):
+def repo_test_env(
+    isolated_database: dict[str, Any], request: pytest.FixtureRequest, tmp_path: Path
+):
     owner_url = isolated_database["owner_url"]
     app_url = isolated_database["app_url"]
 
@@ -203,7 +206,14 @@ def repo_test_env(isolated_database: dict[str, Any]):
         ).fetchone()
         assert row == ("platform_app", False, False)
 
-    run_migrations(owner_url, MIGRATIONS_DIR)
+    migrations = MIGRATIONS_DIR
+    if hasattr(request, "param"):
+        migrations = tmp_path / "legacy_migrations"
+        migrations.mkdir()
+        for path in MIGRATIONS_DIR.glob("*.sql"):
+            if int(path.name[:4]) <= request.param:
+                shutil.copyfile(path, migrations / path.name)
+    run_migrations(owner_url, migrations)
     seeded = _seed_tenants_and_workspaces(owner_url)
     deps = _seed_dependencies(
         owner_url,

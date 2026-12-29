@@ -1,0 +1,23 @@
+name: Scan source and dependency locks
+description: Block secret findings and high or critical dependency vulnerabilities
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-security-scanner
+    - name: Scan tracked files for secrets
+      shell: bash
+      run: |
+        scan_dir=$(mktemp -d)
+        trap 'rm -rf -- "$scan_dir"' EXIT
+        git archive HEAD | tar -x -C "$scan_dir"
+        # Never log or retain Trivy's secret matches.
+        if ! trivy fs --scanners secret --exit-code 1 --format json "$scan_dir" >/dev/null; then
+          echo "::error::Secret scan found a match or could not complete"
+          exit 1
+        fi
+    - name: Scan uv and pnpm dependency locks
+      shell: bash
+      run: |
+        test -s uv.lock
+        test -s pnpm-lock.yaml
+        trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 1 .

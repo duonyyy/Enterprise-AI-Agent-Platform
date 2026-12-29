@@ -94,7 +94,7 @@ def cycle(resource, recreate):
 def test_minio_object_and_app_identity_survive_restart_and_recreate():
     root_secret, app_secret = secrets.token_hex(24), secrets.token_hex(24)
     with owned_service(
-        "enterprise-agent-platform-minio:2025-10-15",
+        "enterprise-agent-platform-minio:silo-20261226",
         9000,
         "/data",
         ("server", "/data"),

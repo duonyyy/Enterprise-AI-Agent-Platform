@@ -55,17 +55,16 @@ trong `scripts/select_ci_tests.py`, gồm cả thư mục con. Các runner nghi�
 thủ công nằm trong `scripts/acceptance/`. Browser driver được integration test
 gọi bằng subprocess vẫn nằm trong `tests/e2e/`.
 
-Trước `uv run pytest tests/integration/`, build image MinIO từ source được ghim:
+Trước `uv run pytest tests/integration/`, build image S3 cho dev/CI bằng lệnh sau.
 
 ```sh
-docker build -t enterprise-agent-platform-minio:2025-10-15 infra/minio
+docker build -t enterprise-agent-platform-minio:silo-20261226 infra/minio
 ```
 
 Compose cũng build image này cho `minio` và dùng cùng image cho `minio-init`.
-Nguồn upstream: [MinIO release](https://github.com/minio/minio/releases/tag/RELEASE.2025-10-15T17-29-55Z)
-và [MC release](https://github.com/minio/mc/releases/tag/RELEASE.2025-08-13T08-35-41Z).
-Phiên bản source này phục vụ dev/CI; production qualification và chính sách
-bảo trì storage vẫn thuộc release review riêng.
+Dockerfile ghim digest của SILO Server và mc theo [bản phát hành PGSTY 20261226](https://silo.pgsty.com/compatibility/versions/).
+Image này phục vụ dev/CI. Nghiệm thu production và chính sách bảo trì storage
+thuộc đợt review phát hành riêng.
 
 The static database validator recognizes baseline declarations after masking SQL
 comments and quoted spans. It pins the reviewed `0002` program by a lexical
@@ -148,6 +147,20 @@ Không chạy toàn bộ bộ nghiệm thu sau mỗi lần push. Hai workflow c�
 Check này phải đạt cả bộ nhanh và integration đã chọn. Lỗi chọn test hoặc lỗi
 static check khiến check này thất bại; không biến lỗi Git diff thành "không có test".
 Không dùng `continue-on-error` để cho phép merge khi test được chọn đang lỗi.
+CI chạy thêm Ruff và mypy cho các dòng Python được thêm hoặc sửa. Kiểm tra kiểu
+áp dụng cho source của ba ứng dụng Python và thư viện dùng chung. Job bảo mật
+kiểm tra secret trong snapshot Git và lỗ hổng mức HIGH/CRITICAL trong lockfile.
+Khi có thay đổi liên quan đến Docker, **Docker Deployment Spec Gate** xác minh
+image S3 dùng chung, kiểm tra cấu hình Compose và build ba image Python.
+Chỉ **Full Acceptance** chạy Trivy quét cả bốn image sau khi build. Phát hiện
+HIGH/CRITICAL còn hiệu lực sẽ chặn nghiệm thu và phát hành.
+
+Để tạo GitHub Release, chạy **Full Acceptance** từ `main` hoặc `master` với
+`commit_sha` bằng SHA của nhánh tại thời điểm chạy và `release_tag` dạng
+`v1.2.3`. Workflow chỉ tạo tag và release sau khi nghiệm thu cùng các bước quét
+đạt. Để chạy nghiệm thu đơn thuần, bỏ trống `release_tag`. Kết quả cần đọc cùng
+danh sách pytest skip trong artifact của SHA tương ứng.
+
 Các build không bị ảnh hưởng được phép `SKIPPED`. Giữ yêu cầu review và checks
 của repository; thay đổi workflow không tự thay branch protection trên GitHub.
 

@@ -184,7 +184,7 @@ async def test_g7_a03_grant_minting_at_admission_and_replay_preservation(
     """G7-A03: Admission mints encrypted grant; replay returns existing grant without renewal."""
     owner_url = migrated_database["owner_url"]
     app_url = migrated_database["app_url"]
-    fx = _seed_admission_fixture(owner_url, redis_cluster["url"])
+    fx = _seed_admission_fixture(owner_url, redis_cluster["url"], registry_profile=True)
 
     exec_key = os.urandom(32).hex()
     settings = RuntimeSettings(
@@ -222,7 +222,7 @@ async def test_g7_a03_grant_minting_at_admission_and_replay_preservation(
         tenant_id=fx["t_a"],
         workspace_id=fx["w_a1"],
         roles=("Developer",),
-        scopes=frozenset(["runs:write", "agents:read"]),
+        scopes=frozenset(["runs:write", "agents:read", "tool:invoke"]),
         session_id=sess_dev,
     )
 
@@ -273,6 +273,20 @@ async def test_g7_a03_grant_minting_at_admission_and_replay_preservation(
         assert grant.run_id == str(run_id)
         assert grant.user_id == fx["dev_a"]
         assert "runs:write" in grant.original_scopes
+        assert "tool:invoke" in grant.original_scopes
+        assert len(grant.tool_pins) == 1
+        pinned = cur.execute(
+            """
+            SELECT v.id, g.id, g.principal_key, v.sha256
+            FROM catalog.agent_tool_bindings b
+            JOIN catalog.tool_versions v ON v.id = b.tool_version_id
+            JOIN catalog.tool_grants g ON g.tool_id = v.tool_id
+            WHERE b.agent_version_id = %s AND g.principal_kind = 'role'
+              AND g.principal_key = 'developer' AND g.allowed_operation = 'invoke'
+            """,
+            (fx["av_ok"],),
+        ).fetchone()
+        assert grant.tool_pins[0] == tuple(map(str, pinned))
 
     # 3. Idempotent replay: must return same grant without renewing expiry
     replay_resp = await adm_svc.admit_run(
@@ -294,6 +308,261 @@ async def test_g7_a03_grant_minting_at_admission_and_replay_preservation(
         r_ciphertext, r_auth_exp = cur.fetchone()
         assert bytes(r_ciphertext) == bytes(ciphertext)
         assert r_auth_exp == auth_exp
+
+    # T03: withdrawing authority must survive replay, a fresh worker and direct app DML.
+    tenant, workspace = fx["t_a"], fx["w_a1"]
+    manager = fx["other_dev_a"]
+    with psycopg.connect(owner_url) as conn:
+        conn.execute(
+            "UPDATE iam.memberships SET role='admin' WHERE tenant_id=%s AND workspace_id=%s AND user_id=%s",
+            (tenant, workspace, manager),
+        )
+        tool = conn.execute(
+            "SELECT tool_id FROM catalog.tool_grants WHERE id=%s", (pinned[1],)
+        ).fetchone()[0]
+    with psycopg.connect(app_url, autocommit=True) as conn:
+
+        def bind(actor):
+            conn.execute(
+                """SELECT set_config('app.tenant_id',%s,true),set_config('app.workspace_id',%s,true),
+                   set_config('app.user_id',%s,true)""",
+                (tenant, workspace, actor),
+            )
+
+        with conn.transaction():
+            bind(manager)
+            assert conn.execute(
+                "SELECT * FROM catalog.mutate_tool_grant(%s,0,NULL,%s)", (tool, pinned[1])
+            ).fetchone() == (pinned[1], 1)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), conn.transaction():
+            bind(fx["dev_a"])
+            conn.execute(
+                """INSERT INTO catalog.tool_grants
+                   (tenant_id,workspace_id,tool_id,id,principal_kind,principal_key,allowed_operation)
+                   VALUES (%s,%s,%s,%s,'role','developer','invoke')""",
+                (tenant, workspace, tool, pinned[1]),
+            )
+        with conn.transaction():
+            bind(manager)
+            new_id, rev = conn.execute(
+                "SELECT * FROM catalog.mutate_tool_grant(%s,1,'developer',NULL)", (tool,)
+            ).fetchone()
+            assert new_id != pinned[1] and rev == 2
+    old = await adm_svc.admit_run(
+        principal=principal,
+        workspace_id=workspace,
+        agent_version_id=fx["av_ok"],
+        conversation_id=fx["conv_dev"],
+        inputs={"prompt": "g7_a03"},
+        idempotency_key=idemp_key,
+    )
+    assert old.replayed and old.run_id == run_id
+    worker = ExecutionStateOwner(
+        session_factory=_make_async_scoped_factory(app_url),
+        repository=ExecutionRepository(),
+        settings=settings,
+    )
+    claim = await worker.claim_next_job(
+        tenant_id=tenant,
+        workspace_id=workspace,
+        worker_id="restarted",
+        lease_token=str(uuid4()),
+        require_grant=True,
+    )
+    assert claim and claim.run_id == run_id
+    result, denied, actor = await worker.begin_execution(
+        lease_identity=claim.to_lease_identity(), require_grant=True
+    )
+    assert not result.success and result.error_code == "execution_authority_denied"
+    assert denied is None and actor is None
+    with psycopg.connect(owner_url) as conn:
+        assert conn.execute(
+            "SELECT status,execution_authority_ciphertext FROM runtime.runs WHERE id=%s", (run_id,)
+        ).fetchone() == ("failed", ciphertext)
+        assert conn.execute(
+            "SELECT count(*) FROM runtime.tool_operations WHERE run_id=%s", (run_id,)
+        ).fetchone() == (0,)
+
+
+def _seed_many_pins(owner_url, fx, count):
+    """Bind distinct immutable versions of a single granted Tool."""
+    from agent_contracts.tool_identity import version_identity
+    from psycopg.types.json import Jsonb
+
+    from tests.contract.agents.test_tool_contract import builtin
+
+    version = str(uuid4())
+    target = {
+        "builtinKey": "lookup_test_item",
+        "implementationRevision": 1,
+        "environment": "development",
+    }
+    with psycopg.connect(owner_url) as db:
+        tenant, workspace = fx["t_a"], fx["w_a1"]
+        rows = db.execute(
+            "SELECT tool_id,id FROM catalog.tool_versions WHERE tenant_id=%s AND workspace_id=%s ORDER BY version LIMIT %s",
+            (tenant, workspace, count),
+        ).fetchall()
+        tool = rows[0][0]
+        refs = [str(row[1]) for row in rows]
+        for number in range(len(refs) + 1, count + 1):
+            spec = dict(builtin(), version=number)
+            digest = version_identity(spec, target)
+            config = {
+                "schemaVersion": spec["schemaVersion"],
+                "executionConfig": spec["executionConfig"],
+                "target": target,
+                "targetDigest": digest["targetDigest"],
+            }
+            row = db.execute(
+                """INSERT INTO catalog.tool_versions
+                   (tenant_id,workspace_id,tool_id,version,input_schema,output_schema,execution_config,risk,sha256)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,'read',%s) RETURNING id""",
+                (
+                    tenant,
+                    workspace,
+                    tool,
+                    number,
+                    Jsonb(spec["inputSchema"]),
+                    Jsonb(spec["outputSchema"]),
+                    Jsonb(config),
+                    digest["toolDigest"],
+                ),
+            ).fetchone()
+            refs.append(str(row[0]))
+        db.execute(
+            """INSERT INTO catalog.agent_versions
+               (tenant_id,workspace_id,id,agent_id,version,schema_version,frozen_spec,
+                bundle_sha256,bundle_manifest,model_config_id,published_by)
+               SELECT tenant_id,workspace_id,%s,agent_id,%s,schema_version,%s,bundle_sha256,
+                      bundle_manifest,model_config_id,published_by
+               FROM catalog.agent_versions WHERE tenant_id=%s AND workspace_id=%s AND id=%s""",
+            (
+                version,
+                count,
+                Jsonb({"mode": "fixed_plan", "toolRefs": refs}),
+                tenant,
+                workspace,
+                fx["av_ok"],
+            ),
+        )
+        with db.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO catalog.agent_tool_bindings
+                   (tenant_id,workspace_id,agent_version_id,tool_version_id) VALUES (%s,%s,%s,%s)""",
+                [(tenant, workspace, version, ref) for ref in refs],
+            )
+        db.execute(
+            "UPDATE catalog.agent_versions SET bindings_sealed_at=now() WHERE id=%s", (version,)
+        )
+    return version
+
+
+@pytest.mark.anyio
+async def test_tool_pin_capacity_before_staging_and_under_lock(
+    migrated_database,
+    minio_cluster,
+    redis_cluster,
+    monkeypatch,
+):
+    from agent_runtime.application.run_admission import RunAdmissionValidationError
+
+    owner_url = migrated_database["owner_url"]
+    fx = _seed_admission_fixture(owner_url, redis_cluster["url"], registry_profile=True)
+    version = _seed_many_pins(owner_url, fx, 65)
+    key = os.urandom(32).hex()
+    settings = RuntimeSettings(
+        run_execution_grants_enabled=True,
+        run_execution_key=key,
+        run_execution_key_id=DEFAULT_KEY_ID,
+        redis_url=redis_cluster["url"],
+    )
+    session_id = str(uuid4())
+    _register_redis_session(redis_cluster["url"], session_id=session_id, user_id=fx["dev_a"])
+    principal = RuntimePrincipal(
+        subject=f"usr:{fx['dev_a']}",
+        user_id=fx["dev_a"],
+        tenant_id=fx["t_a"],
+        workspace_id=fx["w_a1"],
+        roles=("Developer",),
+        scopes=frozenset(["run:start", "tool:invoke"]),
+        session_id=session_id,
+    )
+    store = S3SigV4ObjectStore(
+        endpoint=minio_cluster["url"],
+        access_key=minio_cluster["app_user"],
+        secret_key=minio_cluster["app_secret"],
+        bucket=TEST_BUCKET,
+    )
+    staged = []
+
+    class ObservedDataService(RunDataService):
+        async def stage_run_input(self, **kwargs):
+            staged.append(kwargs["run_id"])
+            return await super().stage_run_input(**kwargs)
+
+    repo = RunAdmissionRepository()
+    svc = RunAdmissionService(
+        session_factory=_make_async_scoped_factory(migrated_database["app_url"]),
+        run_data_service=ObservedDataService(object_store=store, bucket=TEST_BUCKET),
+        admission_repository=repo,
+        outbox_publisher=PostgresOutboxEventBus(lambda: None),
+        execution_grants_enabled=True,
+        execution_key=key,
+        execution_key_id=DEFAULT_KEY_ID,
+        settings=settings,
+    )
+
+    async def admit(av):
+        return await svc.admit_run(
+            principal=principal,
+            workspace_id=fx["w_a1"],
+            agent_version_id=av,
+            conversation_id=fx["conv_dev"],
+            inputs={"prompt": "pin-boundary"},
+            idempotency_key=str(uuid4()),
+        )
+
+    with pytest.raises(RunAdmissionValidationError) as rejected:
+        await admit(version)
+    assert rejected.value.code == "unsupported_capability"
+    assert not staged
+
+    # Build a second sealed AgentVersion using exactly the first 64 existing versions.
+    allowed = _seed_many_pins(owner_url, fx, 64)
+    admitted = await admit(allowed)
+    assert staged == [admitted.run_id]
+    with psycopg.connect(owner_url) as db:
+        ciphertext = db.execute(
+            "SELECT execution_authority_ciphertext FROM runtime.runs WHERE id=%s",
+            (admitted.run_id,),
+        ).fetchone()[0]
+    grant = decrypt_execution_grant(
+        ciphertext,
+        bytes.fromhex(key),
+        tenant_id=fx["t_a"],
+        workspace_id=fx["w_a1"],
+        run_id=admitted.run_id,
+    )
+    assert len(grant.tool_pins) == 64
+
+    # Force a divergent preflight result without mutating any sealed version.
+    original = RunAdmissionRepository.validate_pinned_agent_version
+
+    async def preflight_mismatch(self, session, **kwargs):
+        if not kwargs["for_share"]:
+            kwargs["agent_version_id"] = allowed
+        return await original(self, session, **kwargs)
+
+    monkeypatch.setattr(RunAdmissionRepository, "validate_pinned_agent_version", preflight_mismatch)
+    with pytest.raises(RunAdmissionValidationError) as locked:
+        await admit(version)
+    assert locked.value.code == "unsupported_capability"
+    assert len(staged) == 2
+    with psycopg.connect(owner_url) as db:
+        assert db.execute(
+            "SELECT count(*) FROM runtime.runs WHERE agent_version_id=%s", (version,)
+        ).fetchone() == (0,)
 
 
 # ---------------------------------------------------------------------------

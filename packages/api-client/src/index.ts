@@ -566,6 +566,54 @@ export interface ClientConfig {
   credentials?: RequestCredentials;
 }
 
+export type ToolRole = "owner" | "admin" | "developer" | "operator";
+export interface CreateTool {
+  toolKey: string;
+  displayName: string;
+  kind: "builtin" | "http";
+}
+export type ToolSummary = CreateTool & { id: string };
+export type ToolPage<T> = { items: T[]; nextCursor: string | null };
+export type ToolVersionSummary = { id: string; version: number; sha256: string };
+export type ToolVersionMetadata = ToolVersionSummary & { risk: "read" | "write" | "high_impact" };
+export type ToolGrant = { id: string; role: ToolRole; operation: "invoke" };
+export type ToolProfile = {
+  type: "object";
+  additionalProperties: false;
+  required: string[];
+  properties: Record<string,
+    | { type: "integer"; enum?: number[]; minimum?: number; maximum?: number }
+    | { type: "string"; enum?: string[]; minLength?: number; maxLength?: number }
+    | { type: "boolean"; enum?: boolean[] }>;
+};
+export type ToolSpecV2 = {
+  schemaVersion: "2.0";
+  toolKey: string;
+  version: number;
+  inputSchema: ToolProfile;
+  outputSchema: ToolProfile;
+} & (
+  | { kind: "builtin"; risk: "read"; executionConfig: { builtinKey: "lookup_test_item"; timeoutMs: number } }
+  | { kind: "http"; risk: "write"; executionConfig: { connectionId: string; method: "POST"; path: "/drafts"; timeoutMs: number } }
+);
+
+function registryPath(workspaceId: string, toolId?: string) {
+  const base = `/v1/workspaces/${encodeURIComponent(workspaceId)}/tools`;
+  return toolId === undefined ? base : `${base}/${encodeURIComponent(toolId)}`;
+}
+
+function registryQuery(cursor?: string, limit = 25) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (cursor !== undefined) query.set("cursor", cursor);
+  return "?" + query.toString();
+}
+
+async function readGrantResponse<T>(response: Response) {
+  const etag = response.headers.get("etag");
+  if (!etag) throw new Error("Missing grant revision");
+  return { data: await response.json() as T, etag };
+}
+
 export class ControlApiClientV2 {
   private readonly baseUrl: string;
   private readonly getToken?: () => string | null | Promise<string | null>;
@@ -1308,6 +1356,40 @@ export class ControlApiClientV2 {
       }
     );
   }
+  listTools(workspaceId: string, cursor?: string, limit?: number) {
+    return this.request<ToolPage<ToolSummary>>(registryPath(workspaceId) + registryQuery(cursor, limit));
+  }
+
+  createTool(workspaceId: string, tool: CreateTool) {
+    return this.request<ToolSummary>(registryPath(workspaceId), { method: "POST", body: JSON.stringify(tool) });
+  }
+
+  listToolVersions(workspaceId: string, toolId: string, cursor?: string, limit?: number) {
+    return this.request<ToolPage<ToolVersionMetadata>>(registryPath(workspaceId, toolId) + "/versions" + registryQuery(cursor, limit));
+  }
+
+  createToolVersion(workspaceId: string, toolId: string, spec: ToolSpecV2) {
+    return this.request<ToolVersionSummary>(registryPath(workspaceId, toolId) + "/versions",
+      { method: "POST", body: JSON.stringify(spec) });
+  }
+
+  listToolGrants(workspaceId: string, toolId: string, cursor?: string, limit?: number) {
+    return this.request(registryPath(workspaceId, toolId) + "/grants" + registryQuery(cursor, limit),
+      { cache: "no-store" }, false, readGrantResponse<ToolPage<ToolGrant>>);
+  }
+
+  createToolGrant(workspaceId: string, toolId: string, role: ToolRole, etag: string) {
+    return this.request(registryPath(workspaceId, toolId) + "/grants", {
+      method: "POST", headers: { "If-Match": etag },
+      body: JSON.stringify({ principalKind: "role", principalKey: role, allowedOperation: "invoke" }),
+    }, false, readGrantResponse<{ id: string }>);
+  }
+
+  deleteToolGrant(workspaceId: string, toolId: string, grantId: string, etag: string) {
+    return this.request<void>(registryPath(workspaceId, toolId) + "/grants/" + encodeURIComponent(grantId),
+      { method: "DELETE", headers: { "If-Match": etag } });
+  }
+
 }
 
 export const defaultApiClient = new ControlApiClientV2();

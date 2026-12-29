@@ -46,7 +46,7 @@ class LocalE5Tokenizer:
             from transformers import AutoTokenizer
         except ImportError:
             raise TextPreparationError("tokenizer_dependency_unavailable") from None
-        if version("tokenizers") != "0.22.2" or version("transformers") != "5.10.2":
+        if version("tokenizers") != "0.23.3" or version("transformers") != "5.25.0":
             raise TextPreparationError("tokenizer_dependency_mismatch")
         # Runtime uses Transformers: raw tokenizer.json counts whitespace
         # differently. Only verified copies are loaded, avoiding path TOCTOU.

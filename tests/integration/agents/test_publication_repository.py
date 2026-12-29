@@ -12,6 +12,7 @@ import psycopg
 import pytest
 from control_api.core.database import get_db_session
 from control_api.main import app
+from run_migrations import run_migrations
 from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -1088,6 +1089,7 @@ def test_rf04_02_two_distinct_tool_versions_of_same_tool_remain_publishable_real
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("repo_test_env", [26], indirect=True)
 def test_rf04_03_promote_and_rollback_reject_tool_mutated_to_unsupported_mcp_real_postgres(
     repo_test_env,
 ):
@@ -1134,10 +1136,20 @@ def test_rf04_03_promote_and_rollback_reject_tool_mutated_to_unsupported_mcp_rea
                 assert pub_v1.status_code == 200, pub_v1.text
                 v1_id = pub_v1.json()["agent_version_id"]
 
-                # Owner mutates tool kind to unsupported 'mcp' in test-owned fixture
+                # Legacy drift is possible only before 0027 protects the Tool identity.
                 with psycopg.connect(env["owner_url"]) as conn:
                     conn.execute(
                         "UPDATE catalog.tools SET kind = 'mcp' WHERE id = %s",
+                        (env["deps"]["tool_id"],),
+                    )
+
+                assert run_migrations(env["owner_url"]) == ["0027", "0028"]
+                with (
+                    psycopg.connect(env["owner_url"]) as conn,
+                    pytest.raises(psycopg.errors.CheckViolation),
+                ):
+                    conn.execute(
+                        "UPDATE catalog.tools SET kind='builtin' WHERE id=%s",
                         (env["deps"]["tool_id"],),
                     )
 

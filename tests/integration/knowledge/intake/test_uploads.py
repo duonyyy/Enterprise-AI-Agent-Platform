@@ -55,7 +55,7 @@ def minio():
     secret = secrets.token_hex(24)
     app_secret = secrets.token_hex(24)
     with owned_service(
-        "enterprise-agent-platform-minio:2025-10-15",
+        "enterprise-agent-platform-minio:silo-20261226",
         9000,
         "/data",
         ("server", "/data"),
