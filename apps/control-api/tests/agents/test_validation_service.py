@@ -96,8 +96,11 @@ def _make_draft(
 
 
 # --- B01: Supported valid refs in scope -> ready=True ---
-def test_b01_supported_valid_refs_ready_true() -> None:
+@pytest.mark.parametrize("can_invoke", [True, False])
+def test_b01_supported_valid_refs_ready_true(can_invoke: bool) -> None:
     principal = _principal(role="developer")
+    if can_invoke:
+        principal.permissions.append("tool:invoke")
     tenant_id = UUID(principal.tenant_id)
     workspace_id = UUID(principal.workspace_id)
     agent_id = uuid4()
@@ -176,6 +179,12 @@ def test_b01_supported_valid_refs_ready_true() -> None:
         service.validate_draft(MagicMock(), principal=principal, agent_id=agent_id)
     )
 
+    if not can_invoke:
+        assert not result.ready
+        assert [(d.field, d.code) for d in result.diagnostics] == [
+            ("toolRefs[0]", "dependency_not_permitted")
+        ]
+        return
     assert result.ready is True
     assert result.diagnostics == []
     assert result.revision == 1
@@ -810,6 +819,7 @@ def test_mcp_readiness_is_unsupported_until_owner_resolver_is_approved(hashes_eq
 def test_rf04_02_duplicate_and_conflicting_dependency_refs_are_diagnosed() -> None:
     """RF04-02: Duplicate tool/KB/skill refs and two versions of one skill must fail readiness with invalid_spec."""
     principal, agent_id, spec, _, resolver, service = _validation_fixture()
+    principal.permissions.append("tool:invoke")
     tenant_id = UUID(principal.tenant_id)
     workspace_id = UUID(principal.workspace_id)
 
