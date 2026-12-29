@@ -15,6 +15,7 @@ from control_api.core.database import engine
 from control_api.core.errors import RepositoryUnavailableError
 from control_api.core.settings import settings
 from control_api.modules.agents.api.router import router as agents_router
+from control_api.modules.tools.router import router as tools_router
 from control_api.modules.approvals.router import router as approvals_router
 from control_api.modules.identity.api.router import router as identity_router
 from control_api.modules.identity.models.errors import SessionExpiredError
@@ -234,6 +235,7 @@ app.include_router(identity_router)
 app.include_router(invitation_accept_router)
 app.include_router(workspaces_router)
 app.include_router(agents_router)
+app.include_router(tools_router)
 app.include_router(approvals_router)
 app.include_router(skills_router)
 app.include_router(mcp_router)

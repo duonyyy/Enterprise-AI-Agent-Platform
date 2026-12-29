@@ -628,7 +628,9 @@ def _revoke_redis_session(redis_url: str, *, session_id: str) -> None:
         client.close()
 
 
-def _seed_admission_fixture(owner_url: str, redis_url: str) -> dict[str, Any]:
+def _seed_admission_fixture(
+    owner_url: str, redis_url: str, *, registry_profile: bool = False
+) -> dict[str, Any]:
     t_a, t_b = str(uuid4()), str(uuid4())
     w_a1, w_a2, w_b1 = str(uuid4()), str(uuid4()), str(uuid4())
     dev_a, other_dev_a, viewer_a, user_b = str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
@@ -703,15 +705,49 @@ def _seed_admission_fixture(owner_url: str, redis_url: str) -> dict[str, Any]:
             (t_a, w_a2, model_a2),
         )
 
-        # Tools & grants
-        cur.execute(
-            "INSERT INTO catalog.tools (tenant_id, workspace_id, id, tool_key, display_name, kind) VALUES (%s, %s, %s, 'echo', 'Echo', 'builtin')",
-            (t_a, w_a1, tool_ok),
-        )
-        cur.execute(
-            "INSERT INTO catalog.tool_versions (tenant_id, workspace_id, id, tool_id, version, input_schema, output_schema, risk, sha256) VALUES (%s, %s, %s, %s, 1, '{}'::jsonb, '{}'::jsonb, 'read', %s)",
-            (t_a, w_a1, tool_ver_ok, tool_ok, "c" * 64),
-        )
+        # Immutable projection for authority integration. Keep the original legacy fixture as default.
+        if registry_profile:
+            from agent_contracts.tool_identity import version_identity
+
+            from tests.contract.agents.test_tool_contract import builtin
+
+            spec = builtin()
+            target = {
+                "builtinKey": spec["toolKey"], "implementationRevision": 1, "environment": "development"
+            }
+            seal = version_identity(spec, target)
+            config = {
+                "schemaVersion": spec["schemaVersion"],
+                "executionConfig": spec["executionConfig"],
+                "target": target,
+                "targetDigest": seal["targetDigest"],
+            }
+            cur.execute(
+                "INSERT INTO catalog.tools (tenant_id,workspace_id,id,tool_key,display_name,kind) VALUES (%s,%s,%s,%s,'Synthetic','builtin')",
+                (t_a, w_a1, tool_ok, spec["toolKey"]),
+            )
+            cur.execute(
+                "INSERT INTO catalog.tool_versions (tenant_id,workspace_id,id,tool_id,version,input_schema,output_schema,execution_config,risk,sha256) VALUES (%s,%s,%s,%s,1,%s,%s,%s,'read',%s)",
+                (
+                    t_a,
+                    w_a1,
+                    tool_ver_ok,
+                    tool_ok,
+                    json.dumps(spec["inputSchema"]),
+                    json.dumps(spec["outputSchema"]),
+                    json.dumps(config),
+                    seal["toolDigest"],
+                ),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO catalog.tools (tenant_id, workspace_id, id, tool_key, display_name, kind) VALUES (%s, %s, %s, 'echo', 'Echo', 'builtin')",
+                (t_a, w_a1, tool_ok),
+            )
+            cur.execute(
+                "INSERT INTO catalog.tool_versions (tenant_id, workspace_id, id, tool_id, version, input_schema, output_schema, risk, sha256) VALUES (%s, %s, %s, %s, 1, '{}'::jsonb, '{}'::jsonb, 'read', %s)",
+                (t_a, w_a1, tool_ver_ok, tool_ok, "c" * 64),
+            )
         cur.execute(
             "INSERT INTO catalog.tool_grants (tenant_id, workspace_id, tool_id, principal_kind, principal_key, allowed_operation) VALUES (%s, %s, %s, 'role', 'developer', 'invoke')",
             (t_a, w_a1, tool_ok),
@@ -1038,6 +1074,23 @@ def test_06b_happy_path_no_executor_worker_guard_and_api_restart(
         assert ready_body["capabilities"]["execution_ready"] is False
         assert ready_body["capabilities"]["storage_configured"] is True
 
+        # 10-A: a start-only token cannot use the seeded tool binding, even if a role grant exists.
+        forbidden = httpx.post(
+            f"http://127.0.0.1:{port_a}/v1/runs",
+            headers={
+                "Authorization": f"Bearer {fx['tok_dev_a']}",
+                "Idempotency-Key": f"no-tool-{uuid4().hex}",
+            },
+            json={
+                "workspace_id": fx["w_a1"],
+                "agent_version_id": fx["av_ok"],
+                "inputs": {"prompt": "denied"},
+            },
+            timeout=10,
+            trust_env=False,
+        )
+        assert forbidden.status_code == 403
+        assert forbidden.json()["detail"]["code"] == "insufficient_scope"
         # 2. Happy path POST /v1/runs
         idem_key = f"b01-happy-{uuid4().hex[:8]}"
         start_resp = httpx.post(
@@ -1048,7 +1101,7 @@ def test_06b_happy_path_no_executor_worker_guard_and_api_restart(
             },
             json={
                 "workspace_id": fx["w_a1"],
-                "agent_version_id": fx["av_ok"],
+                "agent_version_id": fx["av_no_grants"],
                 "conversation_id": fx["conv_dev"],
                 "inputs": {"prompt": "Tóm tắt tài liệu A bằng tiếng Việt", "optional": None},
                 "attachments": [{"id": "att-1", "sha256": "a" * 64, "size": 64}],
@@ -1064,7 +1117,7 @@ def test_06b_happy_path_no_executor_worker_guard_and_api_restart(
         assert body["replayed"] is False
         assert body["execution_available"] is False
         assert body["availability_reason"] == "no_executor_configured"
-        assert body["agent_version_id"] == fx["av_ok"]
+        assert body["agent_version_id"] == fx["av_no_grants"]
         assert body["conversation_id"] == fx["conv_dev"]
 
         # 3. Verify authoritative rows under platform_app role + RLS (and zero rows without RLS context)
@@ -1085,7 +1138,7 @@ def test_06b_happy_path_no_executor_worker_guard_and_api_restart(
                 ).fetchone()
                 assert run_row is not None
                 assert run_row[0] == "queued"
-                assert str(run_row[1]) == fx["av_ok"]
+                assert str(run_row[1]) == fx["av_no_grants"]
                 assert str(run_row[2]) == fx["conv_dev"]
                 assert str(run_row[3]) == fx["dev_a"]
                 assert run_row[4] == 2
@@ -1221,7 +1274,7 @@ def test_06b_happy_path_no_executor_worker_guard_and_api_restart(
                 manifest = await svc.load_authorized_manifest(auth_ref)
                 assert manifest["inputs"]["prompt"] == "Tóm tắt tài liệu A bằng tiếng Việt"
                 assert manifest["inputs"]["optional"] is None
-                assert manifest["agentVersionId"] == fx["av_ok"]
+                assert manifest["agentVersionId"] == fx["av_no_grants"]
             finally:
                 await store.aclose()
                 await engine.dispose()
@@ -1254,7 +1307,7 @@ def test_06b_happy_path_no_executor_worker_guard_and_api_restart(
             },
             json={
                 "workspace_id": fx["w_a1"],
-                "agent_version_id": fx["av_ok"],
+                "agent_version_id": fx["av_no_grants"],
                 "conversation_id": fx["conv_dev"],
                 "inputs": {"prompt": "Tóm tắt tài liệu A bằng tiếng Việt", "optional": None},
                 "attachments": [{"id": "att-1", "sha256": "a" * 64, "size": 64}],
@@ -1297,8 +1350,8 @@ def test_06b_denials_leave_zero_partial_rows(
     )
     try:
         denial_cases = [
-            ("revoked_session", fx["tok_revoked"], fx["w_a1"], fx["av_ok"], None, 401),
-            ("viewer_scope_denied", fx["tok_viewer_a"], fx["w_a1"], fx["av_ok"], None, 403),
+            ("revoked_session", fx["tok_revoked"], fx["w_a1"], fx["av_no_grants"], None, 401),
+            ("viewer_scope_denied", fx["tok_viewer_a"], fx["w_a1"], fx["av_no_grants"], None, 403),
             ("workspace_mismatch", fx["tok_dev_a"], fx["w_a2"], fx["av_a2"], None, 403),
             ("cross_workspace_version", fx["tok_dev_a"], fx["w_a1"], fx["av_b1"], None, 404),
             ("archived_agent", fx["tok_dev_a"], fx["w_a1"], fx["av_archived"], None, 409),
@@ -1309,7 +1362,7 @@ def test_06b_denials_leave_zero_partial_rows(
                 "other_user_conversation",
                 fx["tok_dev_a"],
                 fx["w_a1"],
-                fx["av_ok"],
+                fx["av_no_grants"],
                 fx["conv_other"],
                 403,
             ),
@@ -1370,7 +1423,7 @@ def test_06b_two_replica_barrier_conflicts_and_pruning_independence(
         race_key = f"barrier-{uuid4().hex[:8]}"
         payload = {
             "workspace_id": fx["w_a1"],
-            "agent_version_id": fx["av_ok"],
+            "agent_version_id": fx["av_no_grants"],
             "inputs": {"prompt": "Concurrent barrier admission"},
         }
 
@@ -1455,7 +1508,7 @@ def test_06b_two_replica_barrier_conflicts_and_pruning_independence(
             },
             json={
                 "workspace_id": fx["w_a1"],
-                "agent_version_id": fx["av_ok"],
+                "agent_version_id": fx["av_no_grants"],
                 "inputs": {"prompt": "Different intent"},
             },
             timeout=5,
@@ -1514,7 +1567,7 @@ def test_06b_two_replica_barrier_conflicts_and_pruning_independence(
             },
             json={
                 "workspace_id": fx["w_a1"],
-                "agent_version_id": fx["av_ok"],
+                "agent_version_id": fx["av_no_grants"],
                 "inputs": {"prompt": "Post-prune tamper attempt"},
             },
             timeout=5,
@@ -1595,7 +1648,7 @@ def test_06b_write_stage_fault_rollback_real_postgres(
                 await svc.admit_run(
                     principal=principal,
                     workspace_id=fx["w_a1"],
-                    agent_version_id=fx["av_ok"],
+                    agent_version_id=fx["av_no_grants"],
                     conversation_id=fx["conv_dev"],
                     inputs={"prompt": f"Rollback test {hook_stage}"},
                     idempotency_key=fault_key,
@@ -1647,7 +1700,7 @@ def test_06b_write_stage_fault_rollback_real_postgres(
             admitted = await svc.admit_run(
                 principal=principal,
                 workspace_id=fx["w_a1"],
-                agent_version_id=fx["av_ok"],
+                agent_version_id=fx["av_no_grants"],
                 conversation_id=fx["conv_dev"],
                 inputs={"prompt": f"Rollback test {hook_stage}"},
                 idempotency_key=fault_key,
@@ -1700,7 +1753,7 @@ def test_06b_post_commit_os_kill_and_fresh_process_recovery(
     crash_key = f"crash-{uuid4().hex[:8]}"
     payload = {
         "workspace_id": fx["w_a1"],
-        "agent_version_id": fx["av_ok"],
+        "agent_version_id": fx["av_no_grants"],
         "conversation_id": fx["conv_dev"],
         "inputs": {"prompt": "Kill after commit before HTTP 202"},
     }
@@ -2154,7 +2207,7 @@ def test_06b_r04_storage_outage_updates_readiness_and_fails_closed(
                 },
                 json={
                     "workspace_id": fx["w_a1"],
-                    "agent_version_id": fx["av_ok"],
+                    "agent_version_id": fx["av_no_grants"],
                     "inputs": {"prompt": "Storage down"},
                 },
                 timeout=10,
@@ -2163,3 +2216,118 @@ def test_06b_r04_storage_outage_updates_readiness_and_fails_closed(
             assert outage_post.status_code == 503
         finally:
             _stop_proc(proc_a, log_a)
+
+
+def test_tool_grant_reissue_cannot_restore_existing_authority(migrated_database, redis_cluster):
+    from datetime import UTC, datetime, timedelta
+
+    from agent_runtime.application.execution.grant import ExecutionGrant, verify_tool_pins
+
+    owner = migrated_database["owner_url"]
+    fx = _seed_admission_fixture(owner, redis_cluster["url"], registry_profile=True)
+    run = str(uuid4())
+    scope = {"tenant_id": fx["t_a"], "workspace_id": fx["w_a1"]}
+    actor = fx["dev_a"]
+    with psycopg.connect(owner) as db:
+        db.execute(
+            "INSERT INTO runtime.runs (tenant_id,workspace_id,id,agent_version_id,initiated_by,external_request_key) VALUES (%s,%s,%s,%s,%s,%s)",
+            (scope["tenant_id"], scope["workspace_id"], run, fx["av_ok"], actor, run),
+        )
+
+    async def scenario():
+        engine = create_async_engine(_to_async_pg_url_obj(migrated_database["app_url"]))
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+
+        async def snapshot():
+            async with factory() as session, session.begin():
+                await set_rls_context(session, **scope, user_id=actor)
+                version = await RunAdmissionRepository().validate_pinned_agent_version(
+                    session,
+                    **scope,
+                    agent_version_id=fx["av_ok"],
+                    actor_user_id=actor,
+                    caller_role="developer",
+                    for_share=True,
+                )
+                return version.tool_pins
+
+        async def valid(grant):
+            async with factory() as session, session.begin():
+                await set_rls_context(session, **scope, user_id=actor)
+                return await verify_tool_pins(session, grant)
+
+        async def verify_context(authority, expected=None):
+            from agent_runtime.tools.dispatcher import ToolDispatcher
+
+            from tests.contract.agents.test_tool_contract import builtin
+
+            async with factory() as session, session.begin():
+                await set_rls_context(session, **scope, user_id=actor)
+                return await ToolDispatcher.verify_registry_context(
+                    session,
+                    grant=authority,
+                    version_id=UUID(authority.tool_pins[0][0]),
+                    live_target={
+                        "builtinKey": builtin()["toolKey"],
+                        "implementationRevision": 1,
+                        "environment": "development",
+                    },
+                    intent={"toolKey": builtin()["toolKey"], "arguments": {"itemCode": "DEMO-01"}},
+                    step_key="lookup",
+                    policy_revision=1,
+                    required_role=None,
+                    expected=expected,
+                )
+
+        try:
+            pins = await snapshot()
+            assert len(pins) == 1
+            now = datetime.now(UTC)
+            grant = ExecutionGrant(
+                issuer="runtime",
+                subject="user",
+                user_id=actor,
+                **scope,
+                run_id=run,
+                parent_session_id=str(uuid4()),
+                parent_rotation_version=1,
+                original_scopes=("run:start", "tool:invoke"),
+                granted_at=now.isoformat(),
+                authority_expires_at=(now + timedelta(hours=1)).isoformat(),
+                tool_pins=pins,
+            )
+            from dataclasses import replace
+
+            from agent_runtime.tools.dispatcher import ToolPolicyDeniedError
+
+            identity = await verify_context(grant)
+            assert await verify_context(grant, identity) == identity
+            with pytest.raises(ToolPolicyDeniedError):
+                await verify_context(grant, dict(identity, requestHash="a" * 64))
+            assert await valid(grant)
+            assert not await valid(replace(grant, tool_pins=()))
+            assert not await valid(replace(grant, original_scopes=("run:start",)))
+            with psycopg.connect(owner) as db:
+                tool = db.execute(
+                    "DELETE FROM catalog.tool_grants WHERE id=%s RETURNING tool_id", (pins[0][1],)
+                ).fetchone()[0]
+            assert not await valid(grant)
+            with psycopg.connect(owner) as db:
+                db.execute(
+                    "INSERT INTO catalog.tool_grants (tenant_id,workspace_id,tool_id,principal_kind,principal_key,allowed_operation) VALUES (%s,%s,%s,'role','developer','invoke')",
+                    (scope["tenant_id"], scope["workspace_id"], tool),
+                )
+            assert not await valid(grant)
+            new = await snapshot()
+            assert new[0][1] != pins[0][1]
+            with pytest.raises(ToolPolicyDeniedError):
+                await verify_context(grant, identity)
+            replacement = await verify_context(replace(grant, tool_pins=new))
+            assert replacement["operationKey"] == identity["operationKey"]
+            assert replacement["requestHash"] != identity["requestHash"]
+            assert replacement["actionHash"] != identity["actionHash"]
+            assert await valid(replace(grant, tool_pins=new))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

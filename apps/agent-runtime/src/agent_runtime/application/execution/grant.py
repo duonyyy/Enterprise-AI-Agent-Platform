@@ -6,11 +6,15 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final, cast
+from typing import TYPE_CHECKING, Final, cast
 from uuid import UUID
 
 from agent_contracts.execution_validation import validate_execution_payload
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from sqlalchemy import text
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_CIPHERTEXT_BYTES: Final[int] = 16384
 NONCE_BYTES: Final[int] = 12
@@ -46,8 +50,10 @@ class ExecutionGrant:
     granted_at: str
     authority_expires_at: str
 
+    tool_pins: tuple[tuple[str, str, str, str], ...] = ()
+
     def to_dict(self) -> dict[str, object]:
-        return {
+        envelope: dict[str, object] = {
             "issuer": self.issuer,
             "subject": self.subject,
             "user_id": self.user_id,
@@ -61,10 +67,25 @@ class ExecutionGrant:
             "authority_expires_at": self.authority_expires_at,
         }
 
+        if self.tool_pins:
+            envelope["schemaVersion"] = "2.0"
+            envelope["toolPins"] = [
+                {"toolVersionId": version, "grantId": identity, "role": role, "toolDigest": digest}
+                for version, identity, role, digest in self.tool_pins
+            ]
+        return envelope
+
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> ExecutionGrant:
         validate_execution_payload("execution-grant", data)
+        pins = cast(list[dict[str, str]], data.get("toolPins", []))
+        if len({pin["toolVersionId"] for pin in pins}) != len(pins):
+            raise ValueError("Duplicate grant binding")
         return cls(
+            tool_pins=tuple(
+                (pin["toolVersionId"], pin["grantId"], pin["role"], pin["toolDigest"])
+                for pin in pins
+            ),
             issuer=str(data["issuer"]),
             subject=str(data["subject"]),
             user_id=str(data["user_id"]),
@@ -173,3 +194,42 @@ def decrypt_execution_grant(
     ):
         raise ExecutionGrantTamperError("Grant scope mismatch")
     return grant
+
+
+async def verify_tool_pins(session: AsyncSession, grant: ExecutionGrant) -> bool:
+    """Compare the sealed run binding set and original grant UUIDs, including for legacy readers."""
+    rows = (
+        await session.execute(
+            text("""
+        SELECT b.tool_version_id, g.id AS grant_id,m.role,v.sha256,a.bindings_sealed_at
+        FROM runtime.runs r
+        JOIN catalog.agent_versions a ON (a.tenant_id,a.workspace_id,a.id)=(r.tenant_id,r.workspace_id,r.agent_version_id)
+        LEFT JOIN catalog.agent_tool_bindings b ON (b.tenant_id,b.workspace_id,b.agent_version_id)=(r.tenant_id,r.workspace_id,r.agent_version_id)
+        LEFT JOIN catalog.tool_versions v ON (v.tenant_id,v.workspace_id,v.id)=(b.tenant_id,b.workspace_id,b.tool_version_id)
+        LEFT JOIN iam.memberships m ON (m.tenant_id,m.workspace_id,m.user_id)=(r.tenant_id,r.workspace_id,r.initiated_by)
+          AND m.status='active' AND m.role IN ('owner','admin','developer','operator')
+        LEFT JOIN catalog.tool_grants g ON (g.tenant_id,g.workspace_id,g.tool_id)=(v.tenant_id,v.workspace_id,v.tool_id)
+          AND g.principal_kind='role' AND g.principal_key=m.role AND g.allowed_operation='invoke'
+        WHERE r.tenant_id=:tenant AND r.workspace_id=:workspace AND r.id=:run AND r.initiated_by=:actor
+
+    """),
+            {
+                "tenant": UUID(grant.tenant_id),
+                "workspace": UUID(grant.workspace_id),
+                "run": UUID(grant.run_id),
+                "actor": UUID(grant.user_id),
+            },
+        )
+    ).all()
+    if not rows or any(row[4] is None for row in rows):
+        return False
+    if rows[0][0] is None:
+        return not grant.tool_pins
+    from agent_runtime.auth import _scope_matches
+
+    if not all(
+        _scope_matches(frozenset(grant.original_scopes), scope)
+        for scope in ("run:start", "tool:invoke")
+    ):
+        return False
+    return sorted(tuple(str(value) for value in row[:4]) for row in rows) == sorted(grant.tool_pins)

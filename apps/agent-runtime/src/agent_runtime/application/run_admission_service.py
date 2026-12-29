@@ -10,12 +10,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+from agent_contracts.execution_validation import execution_validator
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from agent_runtime.application.execution.grant import (
     DEFAULT_KEY_ID,
     ExecutionGrant,
+    ExecutionGrantError,
     ExecutionKeyUnavailableError,
     encrypt_execution_grant,
     normalize_encryption_key,
@@ -29,6 +31,7 @@ from agent_runtime.application.run_admission import (
     AdmittedRunResult,
     ExistingRunAdmission,
     OutboxPublisherPort,
+    PinnedAgentVersionRecord,
     RunAdmissionAccessDeniedError,
     RunAdmissionConflictError,
     RunAdmissionError,
@@ -117,6 +120,26 @@ class RunAdmissionService:
         self._jwt_issuer = jwt_issuer
         self._parent_session_verifier = parent_session_verifier
         self._settings = settings
+
+    def _validate_tool_authority(
+        self, snapshot: PinnedAgentVersionRecord, caller_role: str, principal: RuntimePrincipal
+    ) -> None:
+        if not snapshot.tool_pins:
+            return
+        if not self._execution_grants_enabled or not has_effective_runtime_scope(
+            caller_role, principal, "tool:invoke"
+        ):
+            raise RunAdmissionAccessDeniedError("Tool scope required", code="insufficient_scope")
+        # Check before staging input and again under the authoritative admission locks.
+        schema = execution_validator("execution-grant", 2).schema
+        if isinstance(schema, bool):
+            raise RunAdmissionUnavailableError(
+                "Execution grant contract unavailable", code="service_unavailable"
+            )
+        if len(snapshot.tool_pins) > schema["properties"]["toolPins"]["maxItems"]:
+            raise RunAdmissionValidationError(
+                "Too many tool bindings for execution", code="unsupported_capability"
+            )
 
     def _resolve_replay_or_conflict(
         self,
@@ -254,7 +277,7 @@ class RunAdmissionService:
                         request_sha256=parsed.request_sha256,
                     )
 
-                await self._repo.validate_pinned_agent_version(
+                snapshot = await self._repo.validate_pinned_agent_version(
                     session,
                     tenant_id=principal.tenant_id,
                     workspace_id=principal.workspace_id,
@@ -263,6 +286,7 @@ class RunAdmissionService:
                     caller_role=caller_role,
                     for_share=False,
                 )
+                self._validate_tool_authority(snapshot, caller_role, principal)
                 if parsed.conversation_id is not None:
                     try:
                         await self._run_data_service.validate_conversation_ownership(
@@ -317,15 +341,6 @@ class RunAdmissionService:
         staged: StagedRunObject,
         after_write_hook: AfterWriteHook | None,
     ) -> None:
-        await self._repo.validate_pinned_agent_version(
-            session,
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
-            agent_version_id=parsed.agent_version_id,
-            actor_user_id=principal.user_id,
-            caller_role=caller_role,
-            for_share=True,
-        )
         if parsed.conversation_id is not None:
             try:
                 await self._run_data_service.validate_conversation_ownership(
@@ -465,6 +480,18 @@ class RunAdmissionService:
                 authority_key_id: str | None = None
                 authority_expires_at_dt: datetime | None = None
 
+                snapshot = await self._repo.validate_pinned_agent_version(
+                    session,
+                    tenant_id=principal.tenant_id,
+                    workspace_id=principal.workspace_id,
+                    agent_version_id=parsed.agent_version_id,
+                    actor_user_id=principal.user_id,
+                    caller_role=caller_role,
+                    for_share=True,
+                )
+                self._validate_tool_authority(snapshot, caller_role, principal)
+                pins = snapshot.tool_pins
+
                 if self._execution_grants_enabled:
                     if principal.session_id is None:
                         raise RunAdmissionAccessDeniedError(
@@ -505,7 +532,17 @@ class RunAdmissionService:
                     else:
                         authority_expires_at_dt = max_grant_dt
 
+                    scopes = sorted(
+                        principal.token_scopes
+                        if principal.token_scopes is not None
+                        else principal.scopes
+                    )
+                    if pins and len(scopes) > 64:
+                        raise RunAdmissionAccessDeniedError(
+                            "Scope envelope too large", code="insufficient_scope"
+                        )
                     grant = ExecutionGrant(
+                        tool_pins=pins,
                         issuer=self._jwt_issuer or "agent-runtime",
                         subject=principal.subject,
                         user_id=principal.user_id,
@@ -514,9 +551,7 @@ class RunAdmissionService:
                         run_id=run_id,
                         parent_session_id=principal.session_id,
                         parent_rotation_version=int(sess_data.get("rotation_version", 1)),
-                        original_scopes=tuple(sorted(principal.token_scopes or principal.scopes))[
-                            :64
-                        ],
+                        original_scopes=tuple(scopes[:64]),
                         granted_at=now_dt.isoformat(),
                         authority_expires_at=authority_expires_at_dt.isoformat(),
                     )
@@ -532,6 +567,10 @@ class RunAdmissionService:
                         raise RunAdmissionUnavailableError(
                             "Run execution encryption key is unavailable",
                             code="service_unavailable",
+                        ) from exc
+                    except (ValueError, ExecutionGrantError) as exc:
+                        raise RunAdmissionValidationError(
+                            "Invalid execution authority envelope", code="unsupported_capability"
                         ) from exc
 
                 insert_kwargs: dict[str, Any] = {

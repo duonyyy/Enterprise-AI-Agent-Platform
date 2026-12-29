@@ -1,0 +1,211 @@
+{
+  "toolSpec": {
+    "schemaVersion": "2.0",
+    "toolKey": "create_test_draft",
+    "kind": "http",
+    "version": 1,
+    "risk": "write",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "itemCode": {
+          "type": "string",
+          "enum": [
+            "DEMO-01"
+          ]
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      },
+      "required": [
+        "itemCode",
+        "quantity"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "draftId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "draftId"
+      ],
+      "additionalProperties": false
+    },
+    "executionConfig": {
+      "connectionId": "00000000-0000-4000-8000-000000000101",
+      "method": "POST",
+      "path": "/drafts",
+      "timeoutMs": 5000
+    }
+  },
+  "target": {
+    "connectionId": "00000000-0000-4000-8000-000000000101",
+    "environment": "development",
+    "normalizedOrigin": "https://sink.invalid",
+    "method": "POST",
+    "path": "/drafts",
+    "connectorProfile": "synthetic-draft-v1",
+    "accountBindingId": "00000000-0000-4000-8000-000000000102"
+  },
+  "requestContext": {
+    "tenantId": "00000000-0000-4000-8000-000000000001",
+    "workspaceId": "00000000-0000-4000-8000-000000000002",
+    "userId": "00000000-0000-4000-8000-000000000003",
+    "grantId": "00000000-0000-4000-8000-000000000004",
+    "runId": "00000000-0000-4000-8000-000000000005",
+    "stepKey": "draft",
+    "agentVersionId": "00000000-0000-4000-8000-000000000006",
+    "toolVersionId": "00000000-0000-4000-8000-000000000007",
+    "risk": "write",
+    "usageMode": "allowed",
+    "policyRevision": 1,
+    "arguments": {
+      "itemCode": "DEMO-01",
+      "quantity": 2
+    }
+  },
+  "ordinal": 0,
+  "requiredRole": "operator",
+  "expected": {
+    "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+    "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+    "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+    "requestHash": "c227c997aed9f71443810678e07c808b96d0271c1a552f7804d99078911b655f",
+    "actionHash": "a0d5ddf41e0c9a0a92ca748bd0aef7ff291d37967dbbb3478bb324d0bb3271a5"
+  },
+  "variants": [
+    {
+      "change": "reorder",
+      "value": null,
+      "expected": {
+        "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+        "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+        "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+        "requestHash": "c227c997aed9f71443810678e07c808b96d0271c1a552f7804d99078911b655f",
+        "actionHash": "a0d5ddf41e0c9a0a92ca748bd0aef7ff291d37967dbbb3478bb324d0bb3271a5"
+      }
+    },
+    {
+      "change": "quantity",
+      "value": 3,
+      "expected": {
+        "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+        "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+        "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+        "requestHash": "e0366c0ce789a4513bdce2d958e9435dacc1f90d3897f6fbebae69aab7d78c9c",
+        "actionHash": "2ef9a4f902ef5c79d1f20322123ed3a564bedcd6a1af8bd345782d133d696fd1"
+      }
+    },
+    {
+      "change": "grantId",
+      "value": "00000000-0000-4000-8000-000000000008",
+      "expected": {
+        "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+        "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+        "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+        "requestHash": "543a851314b6513154092a6439afa03989ab211c7b1d7e5bca8c3496912a406e",
+        "actionHash": "ceed86ef4bb618f00bb62fff90812d0bbee90bef48fcbb6db104df449001d5f4"
+      }
+    },
+    {
+      "change": "userId",
+      "value": "00000000-0000-4000-8000-000000000009",
+      "expected": {
+        "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+        "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+        "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+        "requestHash": "3904d2058dc3fb58dbbab04ff0326b6a4289a1c613063ecfac235226b6ebd4df",
+        "actionHash": "3308ee848ef1520cd7b339360664d01ecb19e4dbc96111862dc643cfe075eb18"
+      }
+    },
+    {
+      "change": "runId",
+      "value": "00000000-0000-4000-8000-000000000010",
+      "expected": {
+        "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+        "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+        "operationKey": "b260b143e1c50f02755c7c65edacdfbd35e8f851ab9ee4760f380231633aad24",
+        "requestHash": "74e21237289d4f8556b082872bae64c7b33630faefdbb1aac3ebcfbace6fd7d6",
+        "actionHash": "2ea76cee5c66bb16d2bd62bd9aac55e955e427aece1f942d6e83cc5a942ef8e3"
+      }
+    },
+    {
+      "change": "toolVersionId",
+      "value": "00000000-0000-4000-8000-000000000011",
+      "expected": {
+        "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+        "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+        "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+        "requestHash": "7082c0c198f12b6c609774d47fb33ec7d9d2ea9a9cb3cd5f6de71ae941833397",
+        "actionHash": "dd928080b359cda4fa9658b4b9fc9c7f4f897382b35b84c4bb7c41d633973f96"
+      }
+    },
+    {
+      "change": "accountBindingId",
+      "value": "00000000-0000-4000-8000-000000000012",
+      "expected": {
+        "targetDigest": "3e9a1f2d7e3055c4baf1100cc3b1bb7cc66c5535c2ab9c386f610221cfa8f499",
+        "toolDigest": "36bca6bacbb4620a2a57616a1f197a35e336516e0ddc30094c2917a21e392549",
+        "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+        "requestHash": "92a51da17772c92bd979db4e39d08c1c659e39f64d068cbde84b28e5237a25fc",
+        "actionHash": "25a77fa286042dc0883343ed95b4f6d8d7d3fc09872f5eeb60421748c9041e17"
+      }
+    },
+    {
+      "change": "policyRevision",
+      "value": 2,
+      "expected": {
+        "targetDigest": "085e9bb03efa10e568ed3de8c48267c645971eb71c62ddbd39ba54c385abca84",
+        "toolDigest": "da57e09be47df94433c980e9413754e5614bcdece916409e122f33844c54950a",
+        "operationKey": "9f6da675d9db7be12f6be82e76d33c7145f98ef9429cd7f9af8d7b06c7f33d19",
+        "requestHash": "5b72ff3aad976995297301f946ac8fb1e80d35d092a02bafcbfbdd75bd5fde3d",
+        "actionHash": "57b28cf6e4dfa0963a1f6816bc8a62277c49bcbff863f514a4c244c914bebb5b"
+      }
+    }
+  ],
+  "legacyIllustration": {
+    "schemaVersion": "1.0",
+    "toolKey": "quotation-draft",
+    "kind": "http",
+    "version": 1,
+    "risk": "write",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "draftId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draftId"
+      ]
+    },
+    "executionConfig": {
+      "connectionRef": "connection-id",
+      "method": "POST",
+      "path": "/drafts",
+      "timeoutMs": 10000
+    }
+  }
+}

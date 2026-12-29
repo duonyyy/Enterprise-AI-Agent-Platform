@@ -57,6 +57,8 @@ def validate_execution_payload(contract: ExecutionContract, payload: object) -> 
         and ("context_binding" in payload or payload.get("graph_revision") == "r1c_text_v1")
     ):
         version = 3
+    if contract == "execution-grant" and isinstance(payload, dict) and "schemaVersion" in payload:
+        version = 2
     if next(execution_validator(contract, version).iter_errors(payload), None) is not None:
         # Schema error objects contain the offending grant/content. Never expose them.
         raise ValueError(f"Execution payload violates canonical {contract} v{version}")

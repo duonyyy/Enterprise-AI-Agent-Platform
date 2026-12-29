@@ -37,6 +37,7 @@ PR_SUITES: dict[str, tuple[str, ...]] = {
     "agents": (
         "agents/test_draft_crud.py",
         "agents/test_publish.py",
+        "agents/test_tool_registry.py",
         "agents/test_publication_repository.py",
         "agents/test_publication_authority.py",
     ),

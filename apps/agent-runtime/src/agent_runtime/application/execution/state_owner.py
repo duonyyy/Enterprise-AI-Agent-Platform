@@ -29,6 +29,7 @@ from agent_runtime.application.execution.grant import (
     ExecutionGrantError,
     decrypt_execution_grant,
     normalize_encryption_key,
+    verify_tool_pins,
 )
 from agent_runtime.application.run_admission import OUTBOX_RUN_EVENTS_TOPIC, OutboxPublisherPort
 from agent_runtime.application.run_result import VerifiedFinalization
@@ -453,6 +454,23 @@ class ExecutionStateOwner:
                         success=False,
                         started=False,
                         error_code="execution_authority_denied",
+                    ),
+                    None,
+                    None,
+                )
+
+            async with self._session_factory(t_id, w_id, grant.user_id) as authority_session:
+                pins_current = await verify_tool_pins(authority_session, grant)
+            if not pins_current:
+                await self.fail_execution(
+                    lease_identity=lease_identity,
+                    error_code="execution_authority_denied",
+                    closed_reason="authority_denied",
+                    message="Invalid tool authority",
+                )
+                return (
+                    BeginExecutionResult(
+                        success=False, started=False, error_code="execution_authority_denied"
                     ),
                     None,
                     None,

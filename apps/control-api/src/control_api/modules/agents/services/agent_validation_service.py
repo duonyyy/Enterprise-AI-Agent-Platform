@@ -288,7 +288,8 @@ class AgentValidationService:
                                 message="MCP readiness requires an approved owner resolver; this capability is unavailable",
                             )
                         )
-                    if not tool_res.has_invoke_grant:
+                    if (not tool_res.has_invoke_grant or caller_role not in {"owner","admin","developer","operator"}
+                        or not {"tool:*","tool:invoke"}.intersection(principal.permissions)):
                         diagnostics.append(
                             AgentDiagnosticEntity(
                                 field=f"toolRefs[{i}]",

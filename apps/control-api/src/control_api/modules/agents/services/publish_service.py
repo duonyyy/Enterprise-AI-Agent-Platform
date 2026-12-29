@@ -66,6 +66,7 @@ class AgentPublishService:
             operation_key=operation_key,
             request_sha256=request_sha256,
             actor_user_id=actor_user_id,
+            can_invoke=bool({"tool:*","tool:invoke"}.intersection(principal.permissions)),
             request_id=request_id,
             trace_id=trace_id,
         )

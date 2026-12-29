@@ -90,6 +90,7 @@ class AgentRepositoryPort(Protocol[SessionT_contra]):
         operation_key: str,
         request_sha256: str,
         actor_user_id: UUID,
+        can_invoke: bool = False,
         request_id: str | None = None,
         trace_id: str | None = None,
     ) -> PublishResultEntity: ...
@@ -126,6 +127,7 @@ class AgentRepositoryPort(Protocol[SessionT_contra]):
         expected_publication_revision: int,
         actor_user_id: UUID,
         caller_roles: list[str],
+        can_invoke: bool = False,
         request_id: str | None = None,
         trace_id: str | None = None,
     ) -> PromoteResultEntity: ...

@@ -120,6 +120,7 @@ class AgentPromotionService:
             expected_publication_revision=expected_publication_revision,
             actor_user_id=UUID(principal.user_id),
             caller_roles=caller_roles,
+            can_invoke=bool({"tool:*", "tool:invoke"}.intersection(principal.permissions)),
             request_id=request_id,
             trace_id=trace_id,
         )

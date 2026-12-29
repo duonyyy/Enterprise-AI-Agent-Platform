@@ -203,6 +203,7 @@ class PinnedAgentVersionRecord:
     model_config_id: str | None
     frozen_spec: dict[str, Any]
     bundle_manifest: dict[str, Any]
+    tool_pins: tuple[tuple[str, str, str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

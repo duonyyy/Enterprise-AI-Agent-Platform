@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ToolIntent": {
+      "type": "object",
+      "properties": {
+        "toolKey": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,64}$"
+        },
+        "arguments": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "boolean",
+              "integer"
+            ],
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "maxLength": 256
+          }
+        }
+      },
+      "required": [
+        "toolKey",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "TrustedInvocation": {
+      "type": "object",
+      "properties": {
+        "operationKey": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "tenantId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        },
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        },
+        "grantId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        },
+        "runId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        },
+        "stepKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "agentVersionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        },
+        "toolVersionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        },
+        "toolDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "targetDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "high_impact"
+          ]
+        },
+        "usageMode": {
+          "type": "string",
+          "enum": [
+            "allowed",
+            "requires_approval"
+          ]
+        },
+        "policyRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "arguments": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "boolean",
+              "integer"
+            ],
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "maxLength": 256
+          }
+        },
+        "requestHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "actionHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "approvalId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "format": "uuid",
+          "maxLength": 36
+        }
+      },
+      "required": [
+        "operationKey",
+        "tenantId",
+        "workspaceId",
+        "userId",
+        "grantId",
+        "runId",
+        "stepKey",
+        "agentVersionId",
+        "toolVersionId",
+        "toolDigest",
+        "targetDigest",
+        "risk",
+        "usageMode",
+        "policyRevision",
+        "arguments",
+        "requestHash",
+        "actionHash"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "risk": {
+            "const": "read"
+          },
+          "usageMode": {
+            "const": "allowed"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "approvalId"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "approvalId"
+        ]
+      }
+    }
+  },
+  "$ref": "#/$defs/ToolIntent"
+}

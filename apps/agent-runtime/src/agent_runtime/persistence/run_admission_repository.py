@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from agent_contracts.tool_identity import check_version
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -312,7 +313,8 @@ class RunAdmissionRepository:
             (
                 await session.execute(
                     text(f"""
-                        SELECT b.tool_version_id, t.id AS tool_id, t.kind, t.tool_key
+                        SELECT b.tool_version_id, t.id AS tool_id, t.kind, t.tool_key, tv.sha256 AS tool_digest, tv.sha256, tv.execution_config,
+                               tv.version,tv.input_schema,tv.output_schema,tv.risk
                         FROM catalog.agent_tool_bindings AS b
                         JOIN catalog.tool_versions AS tv
                           ON tv.tenant_id = b.tenant_id
@@ -325,6 +327,7 @@ class RunAdmissionRepository:
                         WHERE b.tenant_id = :tenant_id
                           AND b.workspace_id = :workspace_id
                           AND b.agent_version_id = :agent_version_id
+                        ORDER BY t.id, tv.id
                         {tool_share}
                     """),
                     {
@@ -337,17 +340,57 @@ class RunAdmissionRepository:
             .mappings()
             .all()
         )
+        pins: list[tuple[str, str, str, str]] = []
         for tr in tool_rows:
+            if caller_role not in {"owner", "admin", "developer", "operator"}:
+                raise RunAdmissionAccessDeniedError(
+                    "Role cannot invoke tools", code="dependency_not_permitted"
+                )
             if tr["kind"] not in _SUPPORTED_TOOL_KINDS:
                 raise RunAdmissionValidationError(
                     f"Bound tool kind '{tr['kind']}' is not supported",
                     code="unsupported_capability",
                 )
+            config = tr["execution_config"]
+            if not isinstance(config, dict):
+                raise RunAdmissionAccessDeniedError(
+                    "Invalid tool metadata", code="dependency_not_permitted"
+                )
+            if "schemaVersion" in config or "targetDigest" in config:
+                try:
+                    target = config["target"]
+                    if tr["kind"] == "http":
+                        connection_id = UUID(target["connectionId"])
+                        current = (
+                            await session.execute(
+                                text(
+                                    "SELECT config FROM integration.connections WHERE tenant_id=:tenant "
+                                    "AND workspace_id=:workspace AND id=:connection AND kind='http' AND status='active'"
+                                    + (" FOR SHARE" if for_share else "")
+                                ),
+                                {
+                                    "tenant": t_uuid,
+                                    "workspace": w_uuid,
+                                    "connection": connection_id,
+                                },
+                            )
+                        ).scalar_one_or_none()
+                        if not current or current != {
+                            k: v
+                            for k, v in target.items()
+                            if k not in {"connectionId", "method", "path"}
+                        }:
+                            raise ValueError("Mismatched connection")
+                    check_version(dict(tr), target)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    raise RunAdmissionAccessDeniedError(
+                        "Invalid sealed tool", code="dependency_not_permitted"
+                    ) from None
             grant_share = " FOR SHARE" if for_share else ""
             grant_row = (
                 await session.execute(
                     text(f"""
-                        SELECT 1
+                        SELECT id
                         FROM catalog.tool_grants
                         WHERE tenant_id = :tenant_id
                           AND workspace_id = :workspace_id
@@ -371,6 +414,10 @@ class RunAdmissionRepository:
                     "Caller role lacks invoke grant for bound tool",
                     code="dependency_not_permitted",
                 )
+
+            pins.append(
+                (str(tr["tool_version_id"]), str(grant_row), caller_role, str(tr["tool_digest"]))
+            )
 
         # 3. Verify bound skills are active (not disabled/archived)
         skill_share = " FOR SHARE OF sv, s" if for_share else ""
@@ -481,6 +528,7 @@ class RunAdmissionRepository:
             model_config_id=str(model_config_id),
             frozen_spec=frozen_spec,
             bundle_manifest=bundle_manifest,
+            tool_pins=tuple(pins),
         )
 
     async def count_active_workspace_runs(

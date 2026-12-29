@@ -12,11 +12,14 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
+from agent_contracts.tool_identity import check_version, invocation_identity
+from agent_contracts.tool_spec import validate_intent
 from jsonschema import Draft202012Validator, ValidationError
 from platform_common.principal import AuthenticatedPrincipal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_runtime.application.execution.grant import ExecutionGrant, verify_tool_pins
 from agent_runtime.mcp.client import McpClientAdapter
 
 
@@ -148,6 +151,87 @@ class ToolDispatcher:
         except ValueError as exc:
             raise ToolPolicyDeniedError(f"Invalid trusted {name}") from exc
 
+    @staticmethod
+    async def verify_registry_context(
+        session: AsyncSession,
+        *,
+        grant: ExecutionGrant,
+        version_id: UUID,
+        live_target: dict[str, Any],
+        intent: dict[str, Any],
+        step_key: str,
+        policy_revision: int,
+        required_role: str | None,
+        expected: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        """Purely defensive boundary. Called with decrypted authority and a server-resolved target.
+
+        This is not an execution capability. A future caller must supply the current policy
+        and fixed plan step, and verify the session, worker lease and deadlines separately.
+        """
+        if not await verify_tool_pins(session, grant):
+            raise ToolPolicyDeniedError("Tool authority changed")
+        pin = next((p for p in grant.tool_pins if p[0] == str(version_id)), None)
+        if not pin:
+            raise ToolPolicyDeniedError("Missing original grant")
+        record = (
+            (
+                await session.execute(
+                    text("""
+            SELECT t.tool_key,t.kind,v.version,v.input_schema,v.output_schema,v.execution_config,
+                   v.risk,v.sha256,b.usage_mode,r.agent_version_id
+            FROM runtime.runs r
+            JOIN catalog.agent_tool_bindings b ON (b.tenant_id,b.workspace_id,b.agent_version_id)=
+                (r.tenant_id,r.workspace_id,r.agent_version_id)
+            JOIN catalog.tool_versions v ON (v.tenant_id,v.workspace_id,v.id)=
+                (b.tenant_id,b.workspace_id,b.tool_version_id)
+            JOIN catalog.tools t ON (t.tenant_id,t.workspace_id,t.id)=(v.tenant_id,v.workspace_id,v.tool_id)
+            JOIN catalog.tool_grants g ON (g.tenant_id,g.workspace_id,g.tool_id)=(t.tenant_id,t.workspace_id,t.id)
+            WHERE r.id=:run AND r.tenant_id=:tenant AND r.workspace_id=:workspace AND r.initiated_by=:actor
+            AND v.id=:version AND v.sha256=:digest AND g.id=:grant_id AND g.principal_kind='role'
+            AND g.principal_key=:role AND g.allowed_operation='invoke' FOR SHARE OF t,g
+        """),
+                    {
+                        "run": UUID(grant.run_id),
+                        "tenant": UUID(grant.tenant_id),
+                        "workspace": UUID(grant.workspace_id),
+                        "actor": UUID(grant.user_id),
+                        "version": version_id,
+                        "digest": pin[3],
+                        "grant_id": UUID(pin[1]),
+                        "role": pin[2],
+                    },
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if not record:
+            raise ToolPolicyDeniedError("Binding authority changed")
+        try:
+            spec = check_version(dict(record), live_target)
+            validate_intent(intent, spec)
+            context = {
+                "tenantId": grant.tenant_id,
+                "workspaceId": grant.workspace_id,
+                "userId": grant.user_id,
+                "grantId": pin[1],
+                "runId": grant.run_id,
+                "stepKey": step_key,
+                "agentVersionId": str(record["agent_version_id"]),
+                "toolVersionId": str(version_id),
+                "risk": record["risk"],
+                "usageMode": record["usage_mode"],
+                "policyRevision": policy_revision,
+                "arguments": intent["arguments"],
+            }
+            identity = invocation_identity(spec, live_target, context, required_role)
+        except (ValueError, TypeError, KeyError):
+            raise ToolPolicyDeniedError("Invalid tool context") from None
+        if expected is not None and expected != identity:
+            raise ToolPolicyDeniedError("Tool context changed")
+        return identity
+
     async def _resolve(self, session: AsyncSession, call: ToolInvocation) -> dict[str, Any]:
         # Re-check live tenant/workspace/membership state inside this DB transaction before tool grants.
         live_membership = (
@@ -207,6 +291,13 @@ class ToolDispatcher:
         tool = result.mappings().one_or_none()
         if tool is None:
             raise ToolNotFoundError("Pinned tool version is not bound to this agent version")
+        # This dispatcher has no approval/receipt protocol for the registry profile yet.
+        # Deny before legacy reservation, replay, approval checks or adapter selection.
+        if (
+            "schemaVersion" in tool["execution_config"]
+            or "targetDigest" in tool["execution_config"]
+        ):
+            raise ToolPolicyDeniedError("Versioned tool dispatch is disabled")
         grant = await session.execute(
             text("""
                 SELECT 1 FROM catalog.tool_grants

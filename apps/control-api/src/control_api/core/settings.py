@@ -10,6 +10,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", validate_default=True)
 
+    tool_test_targets: dict[str, dict[str, str]] = Field(default_factory=dict)
     app_name: str = "Control Plane API v2.0"
     environment: str = "development"
     database_url: str
