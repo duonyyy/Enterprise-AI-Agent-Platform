@@ -1,11 +1,11 @@
-"""Reviewer exports preserve actual answers/evidence and exclude preliminary scores."""
+"""Evidence exports preserve actual answers and exclude preliminary scores."""
 
 import hashlib
 import json
 
 import pytest
 
-from scripts.prepare_step09c_review import prepare
+from evals.document_qa_evidence import export_evidence
 
 
 def fixture_outputs(directory):
@@ -42,22 +42,22 @@ def fixture_outputs(directory):
     )
 
 
-def test_packet_contains_verbatim_answer_exact_passages_and_unsigned_form(tmp_path):
+def test_packet_contains_verbatim_answer_exact_passages_and_manifest(tmp_path):
     source = tmp_path / "retained"
     output = tmp_path / "packet"
     fixture_outputs(source)
-    prepare(source, output)
+    export_evidence(source, output)
     packet = json.loads((output / "QA02.json").read_bytes())
     assert packet["answer_verbatim"] == "A synthetic passage."
     assert packet["exact_dispatched_evidence"][0]["text"] == "Synthetic passage."
     assert packet["exact_dispatched_evidence"][0]["source"]["locators"] == [{"start": 0, "end": 18}]
     assert "DO_NOT_EXPORT_PRELIMINARY_REASON" not in (output / "QA02.json").read_text()
-    form = json.loads((output / "verdicts.json").read_bytes())[0]
-    assert form["reviewer_identity"] is None and form["verdict"] == "NOT_EVALUATED"
-    assert len(form["dimensions"]) == 6
-    assert form["packet_sha256"] == hashlib.sha256((output / "QA02.json").read_bytes()).hexdigest()
+    assert {path.name for path in output.iterdir()} == {"QA02.json", "rubric.md", "manifest.json"}
+    case = json.loads((output / "manifest.json").read_bytes())["cases"][0]
+    assert case["case_id"] == "QA02"
+    assert case["packet_sha256"] == hashlib.sha256((output / "QA02.json").read_bytes()).hexdigest()
     with pytest.raises(FileExistsError):
-        prepare(source, output)
+        export_evidence(source, output)
 
 
 def test_packet_rejects_answer_substitution_and_corrupted_passage(tmp_path):
@@ -68,12 +68,12 @@ def test_packet_rejects_answer_substitution_and_corrupted_passage(tmp_path):
     rows["cases"][0]["answer"] = "A better looking replacement."
     row_path.write_text(json.dumps(rows))
     with pytest.raises(AssertionError, match="QA02"):
-        prepare(source, tmp_path / "substituted")
+        export_evidence(source, tmp_path / "substituted")
     rows["cases"][0]["answer"] = "A synthetic passage."
     rows["cases"][0]["dispatched_envelope"]["untrusted_document_evidence"][0]["text"] = "Changed"
     row_path.write_text(json.dumps(rows))
     with pytest.raises(AssertionError):
-        prepare(source, tmp_path / "corrupted")
+        export_evidence(source, tmp_path / "corrupted")
 
 
 def test_missing_browser_dispatch_is_explicit_and_never_reconstructed(tmp_path):
@@ -82,7 +82,7 @@ def test_missing_browser_dispatch_is_explicit_and_never_reconstructed(tmp_path):
     rows = json.loads((source / "per-case.json").read_bytes())
     del rows["cases"][0]["dispatched_envelope"]
     (source / "per-case.json").write_text(json.dumps(rows))
-    prepare(source, tmp_path / "packet")
+    export_evidence(source, tmp_path / "packet")
     packet = json.loads((tmp_path / "packet/QA02.json").read_bytes())
     assert packet["exact_dispatched_evidence"] is None
     assert packet["reference_corpus"] == "Synthetic passage."

@@ -51,8 +51,8 @@ cũng được chia theo nghiệp vụ của từng ứng dụng. Integration ch
 sự cố nằm cùng nghiệp vụ, ví dụ `tests/integration/runtime/recovery/`.
 
 Khi thêm integration test, đăng ký đường dẫn tương đối với `tests/integration/`
-trong `scripts/select_ci_tests.py`, gồm cả thư mục con. Các runner nghiệm thu
-thủ công nằm trong `scripts/acceptance/`. Browser driver được integration test
+trong `scripts/select_ci_tests.py`, gồm cả thư mục con. Kiểm thử thủ công Qwen
+local và hộp thoại Studio nằm trong `scripts/acceptance/`. Browser driver được integration test
 gọi bằng subprocess vẫn nằm trong `tests/e2e/`.
 
 Trước `uv run pytest tests/integration/`, build image S3 cho dev/CI bằng lệnh sau.
@@ -384,7 +384,7 @@ v2 content; never roll back to a reader that skips this check. Drain claims and
 preserve receipts, checkpoints, source identities and ledger history when
 rolling back. Do not down-migrate or rewrite existing results.
 
-## Optional Gemini 09-A acceptance
+## Gemini test profile
 
 The text-only Gemini route uses the existing `openai-chat` adapter with provider
 `gemini` and Google's `/v1beta/openai/` endpoint. It counts the native text
@@ -398,18 +398,10 @@ This profile is enabled only for synthetic acceptance with `ENVIRONMENT=test`.
 Arbitrary-input serving requires separate counting/billing qualification;
 provider limits and a local reservation are not an invoice-level hard cap.
 
-For explicitly authorized synthetic acceptance, put `MODEL_LIVE_PROVIDER=gemini`,
-`MODEL_LIVE_MODEL=gemini-3.5-flash-lite`, `MODEL_LIVE_BASE_URL` set to Google's
-endpoint, and `MODEL_LIVE_API_KEY` in the ignored root `.env`. Set
-`MODEL_LIVE_MAX_CALLS=1` and an approved positive `MODEL_LIVE_MAX_USD<=0.10`.
-`python scripts/acceptance/document_qa_live.py` performs a local check only. After explicit
-spending/data authority, `--execute` starts owned fixtures and maps the key only
-into the new worker's scoped secret. It never uses the application database or
-changes serving flags. The relay permits counting separately, forwards at most
-one generation, and records an exclusive durable permission marker before
-outbound generation. A consumed/unknown permission requires investigation and
-new explicit authority; do not delete the marker to retry. Ledger costs are
-calculated from provider token usage and pinned tariffs, not a verified invoice.
+Use the [offline Document QA checks](evals/README.md) for development.
+Live calls require explicit data and spending authorization. Preserve all
+existing permission markers and usage records. A consumed or unknown
+permission requires investigation and fresh authorization before any retry.
 
 ## Rules
 
