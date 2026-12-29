@@ -62,7 +62,7 @@ from verify_local_stack import s3_sigv4_headers
 
 pytestmark = pytest.mark.integration
 
-MINIO_IMAGE = "enterprise-agent-platform-minio:2025-10-15"
+MINIO_IMAGE = "enterprise-agent-platform-minio:silo-20261226"
 TEST_BUCKET = "step06a-run-data"
 SUBPROCESS_HELPER = TESTS_INTEGRATION_DIR / "run_data_subprocess_helper.py"
 

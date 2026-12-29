@@ -73,6 +73,7 @@ from agent_runtime.persistence.execution_repository import (
     LostLeaseError,
 )
 from agent_runtime.persistence.object_store import S3SigV4ObjectStore
+from agent_runtime.persistence.run_admission_repository import RunAdmissionRepository
 from agent_runtime.settings import RuntimeSettings
 from platform_common.execution import (
     ExecutionCommand,
@@ -851,6 +852,7 @@ def _create_test_run_and_job(
     input_ref: str = "s3://inputs/1",
     input_sha256: str | None = None,
     input_size_bytes: int = 100,
+    tool_pins: tuple[tuple[str, str, str, str], ...] = (),
 ) -> tuple[str, str, LeaseIdentity]:
     """Create a running run and active leased job for execution tests."""
     run_id = run_id or str(uuid4())
@@ -868,7 +870,8 @@ def _create_test_run_and_job(
         run_id=run_id,
         parent_session_id=session_id,
         parent_rotation_version=1,
-        original_scopes=("runs:write", "agents:read"),
+        original_scopes=("run:start", "tool:invoke") if tool_pins else ("runs:write", "agents:read"),
+        tool_pins=tool_pins,
         granted_at=grant_now.isoformat(),
         authority_expires_at=(grant_now + timedelta(hours=24)).isoformat(),
     )
@@ -1408,12 +1411,24 @@ async def test_g7_b08_kill_restart_and_langgraph_run_executor_path(
     """
     owner_url = migrated_database["owner_url"]
     app_url = migrated_database["app_url"]
-    fx = _seed_admission_fixture(owner_url, redis_cluster["url"])
+    fx = _seed_admission_fixture(owner_url, redis_cluster["url"], registry_profile=True)
 
     exec_key = os.urandom(32).hex()
     exec_key_bytes = bytes.fromhex(exec_key)
     keyring = CheckpointKeyring.from_primary(exec_key_bytes, DEFAULT_KEY_ID)
     scoped = _make_async_scoped_factory(app_url)
+
+    async with scoped(fx["t_a"], fx["w_a1"], fx["dev_a"]) as session:
+        version = await RunAdmissionRepository().validate_pinned_agent_version(
+            session,
+            tenant_id=fx["t_a"],
+            workspace_id=fx["w_a1"],
+            agent_version_id=fx["av_ok"],
+            actor_user_id=fx["dev_a"],
+            caller_role="developer",
+            for_share=True,
+        )
+        assert len(version.tool_pins) == 1
 
     sess_id = str(uuid4())
     _register_redis_session(redis_cluster["url"], session_id=sess_id, user_id=fx["dev_a"])
@@ -1426,6 +1441,7 @@ async def test_g7_b08_kill_restart_and_langgraph_run_executor_path(
         agent_version_id=fx["av_ok"],
         conversation_id=fx["conv_dev"],
         session_id=sess_id,
+        tool_pins=version.tool_pins,
     )
 
     settings = RuntimeSettings(

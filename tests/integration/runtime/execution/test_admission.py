@@ -58,7 +58,7 @@ pytestmark = pytest.mark.integration
 
 ROOT = Path(__file__).resolve().parents[4]
 TESTS_INTEGRATION_DIR = Path(__file__).resolve().parent
-MINIO_IMAGE = "enterprise-agent-platform-minio:2025-10-15"
+MINIO_IMAGE = "enterprise-agent-platform-minio:silo-20261226"
 REDIS_IMAGE = "redis:7-alpine"
 TEST_BUCKET = "step06b-run-admission"
 RUNTIME_JWT_SECRET = "step06b-test-runtime-jwt-secret-0123456789abcdef"

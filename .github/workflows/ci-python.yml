@@ -235,7 +235,7 @@ jobs:
       - id: export
         run: |
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          docker save -o "$RUNNER_TEMP/minio.tar" enterprise-agent-platform-minio:2025-10-15
+          docker save -o "$RUNNER_TEMP/minio.tar" enterprise-agent-platform-minio:silo-20261226
       - uses: actions/upload-artifact@v4
         with:
           name: ci-minio-${{ github.run_id }}-${{ github.run_attempt }}
@@ -280,7 +280,7 @@ jobs:
         run: |
           [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker load --input "$RUNNER_TEMP/ci-minio/minio.tar"
-          test "$(docker image inspect --format '{{.Id}}' enterprise-agent-platform-minio:2025-10-15)" = "$EXPECTED_ID"
+          test "$(docker image inspect --format '{{.Id}}' enterprise-agent-platform-minio:silo-20261226)" = "$EXPECTED_ID"
 
       - name: Prepare isolated integration test images
         if: needs.changes.outputs.integration == 'true'
@@ -420,7 +420,7 @@ jobs:
         run: |
           [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker load --input "$RUNNER_TEMP/ci-minio/minio.tar"
-          test "$(docker image inspect --format '{{.Id}}' enterprise-agent-platform-minio:2025-10-15)" = "$EXPECTED_ID"
+          test "$(docker image inspect --format '{{.Id}}' enterprise-agent-platform-minio:silo-20261226)" = "$EXPECTED_ID"
 
       - name: Generate transactional PostgreSQL bootstrap
         run: |
@@ -442,4 +442,3 @@ jobs:
           mkdir -p models
           docker compose -f infra/compose/docker-compose.dev.yml config --quiet
           docker compose -p enterprise-ci-image-check -f infra/compose/docker-compose.dev.yml build control-api agent-runtime jobs-worker
-      - uses: ./.github/actions/scan-images

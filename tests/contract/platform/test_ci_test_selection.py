@@ -339,7 +339,6 @@ def test_minio_is_built_once_and_verified_by_both_consumers():
         config = workflow(name)
         assert json.dumps(config).count("./.github/actions/build-minio") == 1
         assert "build minio control-api" not in json.dumps(config)
-        assert "build control-api agent-runtime jobs-worker" in json.dumps(config)
     jobs = workflow("ci-python.yml")["jobs"]
     assert jobs["minio-image"]["if"] == (
         "needs.changes.outputs.integration == 'true' || needs.changes.outputs.docker == 'true'"
@@ -350,6 +349,27 @@ def test_minio_is_built_once_and_verified_by_both_consumers():
         verify = next(s for s in steps if s.get("name") == "Verify shared MinIO image")
         assert "docker load" in verify["run"] and "docker image inspect" in verify["run"]
         assert verify["env"]["EXPECTED_ID"] == "${{ needs.minio-image.outputs.image_id }}"
+
+
+def test_image_scan_runs_only_after_full_acceptance_build():
+    pr_jobs = workflow("ci-python.yml")["jobs"]
+    assert "./.github/actions/scan-images" not in json.dumps(pr_jobs)
+    assert any(
+        step.get("uses") == "./.github/actions/scan-source"
+        for step in pr_jobs["source-security"]["steps"]
+    )
+    docker_steps = pr_jobs["docker-compose-gate"]["steps"]
+    assert any("config --quiet" in step.get("run", "") for step in docker_steps)
+    build_command = "build control-api agent-runtime jobs-worker"
+    assert any(build_command in step.get("run", "") for step in docker_steps)
+
+    steps = workflow("ci-full.yml")["jobs"]["full-acceptance"]["steps"]
+    build = next(i for i, step in enumerate(steps) if build_command in step.get("run", ""))
+    scans = [step for step in steps if step.get("uses") == "./.github/actions/scan-images"]
+    assert len(scans) == 1
+    assert steps.index(scans[0]) > build
+    assert "if" not in scans[0]
+    assert "continue-on-error" not in scans[0]
 
 
 def test_full_acceptance_is_manual_and_binds_checkout_and_evidence_to_exact_sha():
@@ -380,9 +400,6 @@ def test_release_depends_on_acceptance_for_the_requested_sha():
     source = jobs["source-security"]
     assert source["steps"][0]["with"]["ref"] == "${{ inputs.commit_sha }}"
     assert source["steps"][1]["uses"] == "./.github/actions/scan-source"
-    assert any(
-        s.get("uses") == "./.github/actions/scan-images" for s in jobs["full-acceptance"]["steps"]
-    )
     assert "gh release create" in publish["steps"][0]["run"]
 
 
