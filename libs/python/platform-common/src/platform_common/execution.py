@@ -20,6 +20,69 @@ EFFECTIVE_EXECUTION_DEADLINE = """
 """
 
 
+# The first claim precedes pinning tool_profile_revision. Recognize the
+# sealed, single-Tool test plan on the server before an ordinary model worker
+# can consume its budget. This is a queue filter, never authority to invoke.
+TOOL_INITIAL_CANDIDATE = """
+    j.job_type='run' AND r.conversation_id IS NULL AND EXISTS (
+        SELECT 1 FROM catalog.agent_versions a
+        JOIN catalog.agent_tool_bindings b ON
+          (b.tenant_id,b.workspace_id,b.agent_version_id)=(a.tenant_id,a.workspace_id,a.id)
+        JOIN catalog.tool_versions v ON
+          (v.tenant_id,v.workspace_id,v.id)=(b.tenant_id,b.workspace_id,b.tool_version_id)
+        WHERE (a.tenant_id,a.workspace_id,a.id)=(r.tenant_id,r.workspace_id,r.agent_version_id)
+          AND a.bindings_sealed_at IS NOT NULL AND a.frozen_spec->>'mode'='fixed_plan'
+          AND v.execution_config->>'schemaVersion'='2.0'
+          AND v.execution_config->'target'->>'environment'='test'
+          AND NOT EXISTS (
+              SELECT 1 FROM catalog.agent_tool_bindings other
+              WHERE (other.tenant_id,other.workspace_id,other.agent_version_id)=
+                    (a.tenant_id,a.workspace_id,a.id) AND other.tool_version_id<>v.id
+          )
+    )
+"""
+
+# Shared SQL for claim, retry and expired-lease recovery. A parked attempt
+# earns one continuation only with the original scoped approved decision.
+TOOL_APPROVED_HANDOFF = """
+    r.approval_wait_started_at IS NOT NULL AND r.approval_wait_ended_at IS NOT NULL
+    AND j.approval_attempt_base BETWEEN 1 AND LEAST(j.max_attempts, :max_attempts, 3)
+    AND j.attempt >= j.approval_attempt_base
+    AND EXISTS (
+        SELECT 1 FROM runtime.approval_decisions d
+        JOIN runtime.approval_requests a
+          ON (a.tenant_id,a.workspace_id,a.id)=(d.tenant_id,d.workspace_id,d.approval_request_id)
+        WHERE (d.tenant_id,d.workspace_id,d.id)=(j.tenant_id,j.workspace_id,j.resume_decision_id)
+          AND a.run_id=r.id AND a.step_key='tool' AND a.tool_version_id IS NOT NULL
+          AND a.status='approved' AND d.decision='approved' AND a.decided_by=d.actor_id
+          AND d.actor_id<>r.initiated_by AND d.expected_revision=a.revision-1
+          AND d.decided_at=a.decided_at AND a.decided_at=r.approval_wait_ended_at
+          AND d.decision_request_hash IS NOT NULL
+          AND (r.status='running' OR (
+              a.expires_at>clock_timestamp() AND a.checkpoint_head_id=r.active_checkpoint_id
+              AND a.checkpoint_revision=r.checkpoint_revision
+          ))
+    )
+"""
+
+RUN_ATTEMPT_LIMIT = f"""
+    CASE WHEN r.tool_profile_revision='tool_action_v1' THEN
+        LEAST(j.max_attempts, :max_attempts, 3)
+        + CASE WHEN ({TOOL_APPROVED_HANDOFF}) THEN 1 ELSE 0 END
+    ELSE LEAST(j.max_attempts, :max_attempts) END
+"""
+
+TOOL_RESUME_CANDIDATE = f"""
+    j.job_type = 'run' AND r.tool_profile_revision = 'tool_action_v1'
+    AND r.status IN ('waiting_approval','running')
+    AND r.execution_authority_ciphertext IS NOT NULL
+    AND r.authority_expires_at > clock_timestamp()
+    AND ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp()
+    AND ({TOOL_APPROVED_HANDOFF})
+    AND j.attempt < LEAST(j.max_attempts, :max_attempts, 3) + 1
+"""
+
+
 class ExecutionDispositionType(enum.StrEnum):
     """Canonical typed execution dispositions returned by RunExecutor (DEC-07 D7-02)."""
 

@@ -129,7 +129,7 @@ class ToolReceiptStore:
 
 
 @dataclass(frozen=True, slots=True)
-class VerifiedBuiltinReceipt:
+class VerifiedToolReceipt:
     operation_id: UUID
     actor_id: UUID
     grant_id: UUID
@@ -137,3 +137,5 @@ class VerifiedBuiltinReceipt:
     request_hash: str
     pointer: ToolReceipt
     output: dict[str, Any]
+    approval_id: UUID | None
+    parent_id: str | None

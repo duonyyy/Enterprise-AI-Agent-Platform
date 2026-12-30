@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
 
+from platform_common.approval_intent import ApprovalIntentReader
 from platform_common.event_bus import PostgresOutboxEventBus
 from platform_common.execution import (
     EFFECTIVE_EXECUTION_DEADLINE,
@@ -40,6 +41,11 @@ from agent_runtime.auth import (
     get_parent_session_verifier,
     revalidate_runtime_authorization,
 )
+from agent_runtime.persistence.checkpoint_crypto import (
+    CheckpointCorruptError,
+    CheckpointTamperError,
+)
+from agent_runtime.persistence.checkpoint_saver import CheckpointIncompatibleError
 from agent_runtime.persistence.database import (
     RuntimeDatabaseUnavailable,
     get_session_factory,
@@ -53,6 +59,7 @@ from agent_runtime.persistence.execution_repository import (
 )
 from agent_runtime.persistence.run_result_repository import RunResultRepository
 from agent_runtime.settings import RuntimeSettings, get_settings
+from agent_runtime.tools.dispatcher import ToolDispatcher, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -96,8 +103,11 @@ class ExecutionStateOwner:
         max_attempts: int = 3,
         workspace_concurrency_cap: int = 2,
         require_grant: bool = False,
+        tool_resume_only: bool = False,
     ) -> ClaimedJobRecord | None:
         """Atomically claim one due job in workspace under advisory xact lock and capacity cap."""
+        if tool_resume_only and self._settings.environment != "test":
+            raise ValueError("Tool continuation is disabled")
         async with self._session_factory(tenant_id, workspace_id, None) as session:
             return await self._repo.claim_next_job(
                 session,
@@ -109,7 +119,46 @@ class ExecutionStateOwner:
                 max_attempts=max_attempts,
                 workspace_concurrency_cap=workspace_concurrency_cap,
                 require_grant=require_grant,
+                **({"tool_resume_only": True} if tool_resume_only else {}),
             )
+
+    async def resume_tool(
+        self, *, lease: LeaseIdentity, gateway: ToolDispatcher, reader: ApprovalIntentReader,
+    ) -> ToolResult:
+        """Accept an approved RUN job, release SQL locks, then enter its fixed Tool node."""
+        if self._settings.environment != "test" or lease.run_id is None:
+            raise ValueError("Tool continuation is disabled")
+        async with gateway.locked_continuation(lease, reader) as (db, run, approval, action):
+            if run["status"] == "waiting_approval":
+                accepted = await db.execute(text("""
+                    UPDATE runtime.runs SET status='running'
+                    WHERE tenant_id=:tenant AND workspace_id=:workspace AND id=:run
+                      AND status='waiting_approval' AND tool_profile_revision='tool_action_v1'
+                      AND approval_wait_ended_at IS NOT NULL AND active_checkpoint_id=:head
+                      AND checkpoint_revision=:revision
+                      AND EXISTS (
+                          SELECT 1 FROM runtime.jobs j
+                          WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace AND j.id=:job
+                            AND j.run_id=:run AND j.status='leased' AND j.attempt=:attempt
+                            AND j.lease_token=:token AND j.leased_by=:worker AND j.leased_until>clock_timestamp()
+                      )
+                    RETURNING id
+                """), {
+                    "tenant": UUID(lease.tenant_id), "workspace": UUID(lease.workspace_id),
+                    "run": UUID(lease.run_id), "job": UUID(lease.job_id), "worker": lease.leased_by,
+                    "attempt": lease.attempt, "token": UUID(lease.lease_token),
+                    "head": run["active_checkpoint_id"], "revision": run["checkpoint_revision"],
+                })
+                if accepted.scalar_one_or_none() != UUID(lease.run_id):
+                    raise LostLeaseError("Lost approval handoff fence")
+
+        # The saver is restricted to running leases. Never read a parked snapshot.
+        try:
+            return await gateway.execute(lease, intent=action, approval_id=approval)
+        except (CheckpointCorruptError, CheckpointTamperError, CheckpointIncompatibleError) as exc:
+            code = "checkpoint_incompatible" if isinstance(exc, CheckpointIncompatibleError) else "checkpoint_corrupt"
+            await self.fail_execution(lease_identity=lease, error_code=code)
+            raise
 
     async def revalidate_authority(self, principal: RuntimePrincipal) -> None:
         """Current Redis/IAM scope check before protected checkpoint I/O, outside locks."""
@@ -777,6 +826,12 @@ class ExecutionStateOwner:
                 outbox_publisher=self._outbox,
             )
 
+        if scheduled is None:
+            return ExecutionDisposition(
+                disposition=ExecutionDispositionType.BLOCKED_UNKNOWN, lease_identity=lease_identity,
+                error_code="execution_backend_unavailable", terminal=False,
+                message="Tool operation requires recovery",
+            )
         if not scheduled:
             return ExecutionDisposition(
                 disposition=ExecutionDispositionType.BLOCKED_UNKNOWN,

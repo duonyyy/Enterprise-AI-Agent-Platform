@@ -146,10 +146,10 @@ def _decision_recheck(
     return recheck
 
 
-async def _audit_denial(scope: dict[str, UUID], who: AuthenticatedPrincipal, approval: UUID) -> None:
+async def _audit_denial(who: AuthenticatedPrincipal, approval: UUID) -> None:
     async with scoped_session(who.tenant_id, who.workspace_id, who.user_id) as session:
         await write_audit_event(session, AuditEventWrite(
-            tenant_id=scope["tenant"], workspace_id=scope["workspace"], actor_subject=who.user_id,
+            tenant_id=UUID(who.tenant_id), workspace_id=UUID(who.workspace_id), actor_subject=who.user_id,
             action="approval.decision_denied", resource_type="approval_request", resource_id=str(approval),
             outcome="denied",
         ))
@@ -161,18 +161,24 @@ async def commit_decision(
     principal: CurrentUser, response: Response,
     recheck: Annotated[Callable[[], Awaitable[None]], Depends(_decision_recheck)],
 ) -> dict:
-    scope = _scope(workspace_id, principal, response)
-    require_permission(principal, "approval:decide")
-    dto = await _decision_input(request)
     try:
+        scope = _scope(workspace_id, principal, response)
+        require_permission(principal, "approval:decide")
+        dto = await _decision_input(request)
         async with scoped_session(principal.tenant_id, principal.workspace_id, principal.user_id) as session:
             row = await snapshot(session, scope, approval_id, principal, "approval:decide")
         return await decide(_access(request), scope, row, principal, dto, recheck)
-    except (ApprovalConflict, IngestAuthorityDenied) as exc:
+    except (HTTPException, ApprovalConflict, IngestAuthorityDenied) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code not in (401, 403, 404, 409):
+            raise
+        # Use the authenticated scope even when the route's workspace was rejected.
+        # The decision transaction has exited, so its rollback cannot erase this audit.
         try:
-            await _audit_denial(scope, principal, approval_id)
+            await _audit_denial(principal, approval_id)
         except SQLAlchemyError:
             raise HTTPException(503, "Approval temporarily unavailable") from None
-        raise HTTPException(409, str(exc)) from None
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(409, "Approval intent or authority changed") from None
     except (SessionAuthorityUnavailable, SQLAlchemyError):
         raise HTTPException(503, "Approval temporarily unavailable") from None

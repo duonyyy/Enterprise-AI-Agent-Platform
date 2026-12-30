@@ -25,6 +25,7 @@ SCHEMA_NAMES = (
     "tool-spec.v2.schema.json",
     "execution-grant.v2.schema.json",
     "tool-call.v1.schema.json",
+    "tool-result.v1.schema.json",
     "knowledge-api.v1.schema.json",
     "knowledge-processing.v1.schema.json",
     "knowledge-indexing.v1.schema.json",
@@ -135,6 +136,9 @@ import sys
 import agent_contracts
 from agent_contracts import AgentSpecValidationError, validate_agent_spec_raw
 
+from agent_contracts.tool_spec import validate_result
+validate_result({"status": "succeeded", "operationId": "4285fa93-771e-4bc2-988e-58a7a208b778",
+                 "output": {"draftId": "D-01"}, "replayed": False})
 package = pathlib.Path(agent_contracts.__file__).parent
 assert not package.is_relative_to(pathlib.Path(sys.argv[1]))
 assert not any((parent / 'contracts/jsonschema').exists() for parent in package.parents)

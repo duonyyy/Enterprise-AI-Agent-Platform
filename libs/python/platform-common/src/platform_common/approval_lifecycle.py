@@ -234,7 +234,10 @@ async def close_waiting(
     *,
     resolved_event_already_written: bool = False,
 ) -> None:
-    if run["status"] != "waiting_approval" or job["status"] != "queued" or step["status"] != "waiting":
+    claimed = (job["status"] == "leased" and job["resume_decision_id"] is not None
+               and approval["status"] == "approved")
+    if (run["status"] != "waiting_approval" or step["status"] != "waiting"
+            or (job["status"] != "queued" and not claimed)):
         raise ApprovalConflict("Run is no longer parked")
     code = {"cancelled": None, "timed_out": "execution_deadline_exceeded",
             "failed": "execution_authority_denied"}[outcome]
@@ -269,7 +272,8 @@ async def close_waiting(
     await one(session, """
         UPDATE runtime.jobs SET status='dead',closed_reason=:reason,lease_token=NULL,
             leased_by=NULL,leased_until=NULL
-        WHERE tenant_id=:tenant AND workspace_id=:workspace AND id=:job AND status='queued'
+        WHERE tenant_id=:tenant AND workspace_id=:workspace AND id=:job
+          AND (status='queued' OR (status='leased' AND resume_decision_id IS NOT NULL))
         RETURNING id
     """, args)
     await one(session, """

@@ -65,3 +65,5 @@ class VerifiedToolFinalization:
     grant_id: str
     tool_version_id: str
     request_hash: str
+    approval_id: str | None
+    parent_id: str | None

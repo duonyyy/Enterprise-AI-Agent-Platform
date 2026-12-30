@@ -45,6 +45,7 @@ from platform_common.rls import set_rls_context
 from platform_common.runtime_keys import ScopedRuntimeKeyResolver
 from psycopg import sql
 from psycopg.types.json import Jsonb
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_postgres_fixture import docker
 
@@ -73,7 +74,7 @@ def approval_backends():
         yield storage, sessions
 
 
-def _seed(owner, redis_url, *, elapsed_seconds=1, execution_key=None):
+def _seed(owner, redis_url, *, elapsed_seconds=1, execution_key=None, queued=False):
     fx = _seed_admission_fixture(owner, redis_url)
     tenant, workspace, initiator = (UUID(fx[k]) for k in ("t_a", "w_a1", "dev_a"))
     run, job, lease, tool, version, connection, grant_id, agent, session = (uuid4() for _ in range(9))
@@ -146,14 +147,17 @@ def _seed(owner, redis_url, *, elapsed_seconds=1, execution_key=None):
                 tenant_id,workspace_id,id,agent_version_id,initiated_by,status,started_at,
                 execution_deadline_at,execution_authority_ciphertext,execution_authority_key_id,
                 authority_expires_at,tool_profile_revision,active_budget_seconds)
-            VALUES (%s,%s,%s,%s,%s,'running',%s,%s,%s,%s,%s,'tool_action_v1',180)
-        """, (tenant, workspace, run, agent, initiator, started, started + timedelta(seconds=3780),
-              ciphertext, key_id, expires))
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (tenant, workspace, run, agent, initiator, "queued" if queued else "running",
+              None if queued else started, None if queued else started + timedelta(seconds=3780),
+              ciphertext, key_id, expires, None if queued else "tool_action_v1", None if queued else 180))
         db.execute("""
             INSERT INTO runtime.jobs(tenant_id,workspace_id,id,run_id,job_type,status,leased_until,
                 leased_by,lease_token,attempt,max_attempts)
-            VALUES (%s,%s,%s,%s,'run','leased',clock_timestamp()+interval '90 sec','fixture',%s,3,3)
-        """, (tenant, workspace, job, run, lease))
+            VALUES (%s,%s,%s,%s,'run',%s,CASE WHEN %s THEN NULL ELSE clock_timestamp()+interval '90 sec' END,
+                    %s,%s,%s,3)
+        """, (tenant, workspace, job, run, "queued" if queued else "leased", queued,
+              None if queued else "fixture", None if queued else lease, 2 if queued else 3))
     with redis.Redis.from_url(redis_url) as client:
         epoch = int(now.timestamp())
         client.set(f"auth:session:{session}", json.dumps({
@@ -283,6 +287,7 @@ def test_b04_exact_role(risk, role, actor, same, allowed):
     "APPROVED", "REJECTED", "parent_idle", "stale_grant", "stale_target", "stale_role",
     "lost_ack", "expiry_exact", "expiry_after_lock", "near_deadline", "approved_unclaimed",
     "approved_parent_idle", "approver_revoked", "pre_park_budget",
+    "denial_audit", "approved_leased", "parent_page_two",
     "approve_cancel", "reject_cancel", *CRASH_PHASES, *(f"fault_{stage}" for stage in FAULTS),
 ])
 async def test_park_preview_decide_or_expire(migrated_database, approval_backends, monkeypatch, tmp_path, action):
@@ -389,7 +394,8 @@ async def test_park_preview_decide_or_expire(migrated_database, approval_backend
                 user_id=fx[selector], workspace_id=fx["w_b1"] if foreign else str(workspace),
                 tenant_id=fx["t_b"] if foreign else str(tenant),
                 roles=["developer" if selector == "dev_a" else "operator"],
-                permissions=["approval:read", "approval:decide"],
+                permissions=["approval:read"] if request.headers.get("x-test-read-only") else
+                            ["approval:read", "approval:decide"],
             )
 
         headers = {}
@@ -425,6 +431,78 @@ async def test_park_preview_decide_or_expire(migrated_database, approval_backend
                 )).status_code == 404
             decision = {"decision": "APPROVED", "expected_action_hash": intent.action_hash, "expected_revision": 1}
             endpoint = path + "/decision"
+
+            async def denial_rows():
+                async with scoped(str(tenant), str(workspace), fx["other_dev_a"]) as db:
+                    return (await db.execute(text("""
+                        SELECT actor_subject, outcome, details_redacted, reason_code
+                        FROM governance.audit_events WHERE tenant_id=:t AND workspace_id=:w
+                          AND action='approval.decision_denied' AND resource_type='approval_request'
+                          AND resource_id=:approval
+                    """), {"t": tenant, "w": workspace, "approval": str(approval)})).all()
+
+            if action == "denial_audit":
+                for headers, expected in [({"x-test-actor": "dev_a"}, 404), ({"x-test-read-only": "1"}, 403)]:
+                    response = await http.post(endpoint, json=decision, headers=headers)
+                    assert response.status_code == expected and intent.action_hash not in response.text
+                rows = await denial_rows()
+                assert sorted(row[0] for row in rows) == sorted([fx["dev_a"], fx["other_dev_a"]])
+                assert all(tuple(row[1:]) == ("denied", {}, None) for row in rows)
+                assert _run_state(owner, run)[6:] == (0, 1, 1)
+                return
+            if action == "parent_page_two":
+                # 50 earlier rows have unreadable intents. Their verifier outage
+                # must neither close them nor hide the revoked real parent on page two.
+                with psycopg.connect(owner) as db:
+                    db.execute("""
+                        WITH copies AS (
+                            INSERT INTO runtime.runs (
+                                tenant_id,workspace_id,id,agent_version_id,initiated_by,status,started_at,
+                                execution_deadline_at,tool_profile_revision,active_budget_seconds,approval_wait_started_at)
+                            SELECT tenant_id,workspace_id,gen_random_uuid(),agent_version_id,initiated_by,status,
+                                   started_at,execution_deadline_at,tool_profile_revision,active_budget_seconds,
+                                   approval_wait_started_at
+                            FROM runtime.runs CROSS JOIN generate_series(1,50) WHERE id=%s
+                            RETURNING id,tenant_id,workspace_id
+                        ), jobs AS (
+                            INSERT INTO runtime.jobs (
+                                tenant_id,workspace_id,run_id,job_type,status,attempt,max_attempts,approval_attempt_base)
+                            SELECT tenant_id,workspace_id,id,'run','queued',1,3,1 FROM copies
+                        ), steps AS (
+                            INSERT INTO runtime.run_steps (tenant_id,workspace_id,run_id,step_key,attempt,status,started_at)
+                            SELECT tenant_id,workspace_id,id,'tool',1,'waiting',now() FROM copies
+                        )
+                        INSERT INTO runtime.approval_requests (
+                            tenant_id,workspace_id,id,run_id,step_key,action_hash,approver_role,expires_at,created_at,
+                            tool_version_id,request_hash,intent_ref,intent_sha256,checkpoint_head_id,
+                            checkpoint_revision,policy_revision)
+                        SELECT a.tenant_id,a.workspace_id,lpad(to_hex(row_number() OVER ()),32,'0')::uuid,
+                               copies.id,a.step_key,a.action_hash,a.approver_role,a.expires_at-interval '1 second',
+                               a.created_at,a.tool_version_id,a.request_hash,a.intent_ref,a.intent_sha256,
+                               a.checkpoint_head_id,a.checkpoint_revision,a.policy_revision
+                        FROM runtime.approval_requests a CROSS JOIN copies WHERE a.id=%s
+                    """, (run, approval))
+                with redis.Redis.from_url(redis_fixture["url"]) as client:
+                    client.delete(f"auth:session:{intent.parent_session_id}")
+                visited = []
+                real_read = reader.read
+
+                async def gated_read(t, w, candidate, *args):
+                    visited.append(candidate)
+                    if candidate != run:
+                        raise LookupError("Fixture intent unavailable")
+                    return await real_read(t, w, candidate, *args)
+
+                monkeypatch.setattr(reader, "read", gated_read)
+                assert await sweep_approval_waits(scoped, outbox, tenant, workspace, reader=reader, parents=parents) == 1
+                assert len(set(visited)) == len(visited) == 51 and visited[-1] == run
+                async with scoped(str(tenant), str(workspace)) as db:
+                    assert (await db.execute(text("""
+                        SELECT count(*) FROM runtime.approval_requests
+                        WHERE tenant_id=:t AND workspace_id=:w AND status='pending'
+                    """), {"t": tenant, "w": workspace})).scalar_one() == 50
+                assert _run_state(owner, run)[:2] == ("failed", "dead")
+                return
             if action == "approver_revoked":
                 load_intent = lifecycle.load_intent
                 revoked_during_decision = False
@@ -440,6 +518,7 @@ async def test_park_preview_decide_or_expire(migrated_database, approval_backend
                 rejected = await http.post(endpoint, json=decision)
                 assert revoked_during_decision
                 assert rejected.status_code == 401, rejected.text
+                assert [tuple(row) for row in await denial_rows()] == [(approver, "denied", {}, None)]
                 assert _run_state(owner, run)[6:] == (0, 1, 1)
                 return
             if action == "parent_idle":
@@ -478,7 +557,9 @@ async def test_park_preview_decide_or_expire(migrated_database, approval_backend
                 recovered = await http.post(endpoint, json=decision)
                 assert recovered.status_code == 200, recovered.text
             elif action.startswith("stale_"):
+                denied = (fx["other_dev_a"], "denied", {}, None)
                 assert (await http.post(endpoint, json={**decision, "expected_action_hash": "0" * 64})).status_code == 409
+                assert [tuple(row) for row in await denial_rows()] == [denied]
                 with psycopg.connect(owner) as db:
                     if action == "stale_grant":
                         row = db.execute("""
@@ -496,9 +577,10 @@ async def test_park_preview_decide_or_expire(migrated_database, approval_backend
                                    (workspace, fx["other_dev_a"]))
                 failed = await http.post(endpoint, json=decision)
                 assert failed.status_code == (404 if action == "stale_role" else 409), failed.text
+                assert [tuple(row) for row in await denial_rows()] == [denied, denied]
                 assert _run_state(owner, run)[6:] == (0, 1, 1)
                 return
-            elif action in ("expiry_exact", "expiry_after_lock", "near_deadline", "approved_unclaimed", "approved_parent_idle"):
+            elif action in ("expiry_exact", "expiry_after_lock", "near_deadline", "approved_unclaimed", "approved_parent_idle", "approved_leased"):
                 with psycopg.connect(owner) as db:
                     deadline = db.execute("SELECT expires_at FROM runtime.approval_requests WHERE id=%s", (approval,)).fetchone()[0]
 
@@ -554,6 +636,13 @@ async def test_park_preview_decide_or_expire(migrated_database, approval_backend
 
                     approved = await http.post(endpoint, json=decision)
                     assert approved.status_code == 200, approved.text
+                    if action == "approved_leased":
+                        async with scoped(str(tenant), str(workspace)) as db:
+                            claimed = await ExecutionRepository().claim_next_job(
+                                db, tenant_id=str(tenant), workspace_id=str(workspace), worker_id="pre-cas",
+                                lease_token=str(uuid4()), tool_resume_only=True,
+                            )
+                            assert claimed and claimed.attempt == 4
                     if action == "approved_parent_idle":
                         with redis.Redis.from_url(redis_fixture["url"]) as client:
                             key_name = f"auth:session:{intent.parent_session_id}"

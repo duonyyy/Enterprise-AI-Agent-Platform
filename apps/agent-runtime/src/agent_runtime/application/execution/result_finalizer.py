@@ -22,7 +22,7 @@ from agent_runtime.engines.langgraph.state import AgentRunState, build_model_req
 from agent_runtime.llm.response_receipt import ReceiptIdentity, ResponseReceiptPort, StagedReceipt
 from agent_runtime.persistence.checkpoint_saver import PostgresCheckpointSaver, build_thread_id
 from agent_runtime.tools import ToolDispatcher
-from agent_runtime.tools.receipts import VerifiedBuiltinReceipt
+from agent_runtime.tools.receipts import VerifiedToolReceipt
 
 
 class ResultFinalizer:
@@ -180,19 +180,21 @@ class ResultFinalizer:
         )
 
     @staticmethod
-    def _builtin_output(receipt: VerifiedBuiltinReceipt) -> dict[str, str]:
+    def _tool_output(receipt: VerifiedToolReceipt) -> dict[str, str]:
+        if "draftId" in receipt.output:
+            return {"text": receipt.output["draftId"]}
         return {"text": "DEMO-01 còn hàng." if receipt.output["available"] else "DEMO-01 hết hàng."}
 
     @staticmethod
-    def _builtin_provenance(receipt: VerifiedBuiltinReceipt) -> dict[str, str]:
+    def _tool_provenance(receipt: VerifiedToolReceipt) -> dict[str, str]:
         return {
             "kind": "tool", "operationId": str(receipt.operation_id),
             "toolVersionId": str(receipt.tool_version_id),
         }
 
     @staticmethod
-    def _check_builtin_actor(
-        principal: RuntimePrincipal, lease: LeaseIdentity, receipt: VerifiedBuiltinReceipt,
+    def _check_tool_actor(
+        principal: RuntimePrincipal, lease: LeaseIdentity, receipt: VerifiedToolReceipt,
     ) -> None:
         if (
             (principal.tenant_id, principal.workspace_id) != (lease.tenant_id, lease.workspace_id)
@@ -200,16 +202,16 @@ class ResultFinalizer:
         ):
             raise ValueError("Tool result creator scope mismatch")
 
-    async def stage_builtin(
+    async def stage_tool(
         self, *, gateway: ToolDispatcher, data: RunDataService, principal: RuntimePrincipal,
         lease: LeaseIdentity,
     ) -> dict[str, object]:
-        receipt = await gateway.verified_builtin_receipt(lease)
-        self._check_builtin_actor(principal, lease, receipt)
+        receipt = await gateway.verified_tool_receipt(lease)
+        self._check_tool_actor(principal, lease, receipt)
         staged = await data.stage_run_result(
             tenant_id=lease.tenant_id, workspace_id=lease.workspace_id, run_id=str(lease.run_id),
             initiated_by=principal.user_id, attempt=lease.attempt, outcome="answer",
-            output=self._builtin_output(receipt), provenance=self._builtin_provenance(receipt),
+            output=self._tool_output(receipt), provenance=self._tool_provenance(receipt),
         )
         return {
             "success": True, "outcome": "answer", "operationId": str(receipt.operation_id),
@@ -217,11 +219,11 @@ class ResultFinalizer:
             "output_sha256": staged.receipt.sha256, "output_size_bytes": staged.receipt.size_bytes,
         }
 
-    async def finalize_builtin(
+    async def finalize_tool(
         self, *, gateway: ToolDispatcher, lease: LeaseIdentity, state: dict[str, Any],
         principal: RuntimePrincipal, saver: PostgresCheckpointSaver,
     ) -> ExecutionDisposition:
-        """Activate only a durable END matching the protected builtin receipt and manifest."""
+        """Activate only a durable END matching the protected Tool receipt and manifest."""
         if lease.run_id is None:
             raise ValueError("Tool run lease required")
         fields = ("tenant_id", "workspace_id", "run_id", "job_id", "graph_revision", "status")
@@ -242,8 +244,11 @@ class ResultFinalizer:
             or intent.get("success") is not True or intent.get("outcome") != "answer"
         ):
             raise ValueError("Durable Tool END does not match")
-        receipt = await gateway.verified_builtin_receipt(lease)
-        self._check_builtin_actor(principal, lease, receipt)
+        receipt = await gateway.verified_tool_receipt(lease)
+        self._check_tool_actor(principal, lease, receipt)
+        parent = (head.parent_config or {}).get("configurable", {}).get("checkpoint_id")
+        if parent != receipt.parent_id or set(values) != {*fields, "finalization_intent"}:
+            raise ValueError("Tool END lineage differs")
         if (intent.get("operationId"), intent.get("receiptSha256")) != (
             str(receipt.operation_id), receipt.pointer.sha256,
         ):
@@ -255,8 +260,8 @@ class ResultFinalizer:
         )
         if (
             manifest["schemaVersion"] != "1.0" or manifest["outcome"] != "answer"
-            or manifest["output"] != self._builtin_output(receipt)
-            or manifest["provenance"] != self._builtin_provenance(receipt)
+            or manifest["output"] != self._tool_output(receipt)
+            or manifest["provenance"] != self._tool_provenance(receipt)
         ):
             raise ValueError("Tool END manifest differs")
         return await self.owner.finalize_result(
@@ -266,6 +271,7 @@ class ResultFinalizer:
                 operation_id=str(receipt.operation_id), receipt_sha256=receipt.pointer.sha256,
                 receipt_ref=receipt.pointer.ref, receipt_size_bytes=receipt.pointer.size_bytes,
                 grant_id=str(receipt.grant_id), tool_version_id=str(receipt.tool_version_id),
-                request_hash=receipt.request_hash,
+                request_hash=receipt.request_hash, parent_id=receipt.parent_id,
+                approval_id=str(receipt.approval_id) if receipt.approval_id else None,
             ),
         )

@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -16,6 +17,7 @@ from agent_contracts.manifest import canonicalize_json
 from agent_contracts.tool_identity import check_version, digest, invocation_identity
 from agent_contracts.tool_spec import validate_intent, validate_result
 from jsonschema import Draft202012Validator
+from platform_common.approval_intent import ApprovalIntent, ApprovalIntentReader
 from platform_common.approval_lifecycle import (
     POLICY_REVISION,
     PROFILE,
@@ -28,7 +30,7 @@ from platform_common.approval_lifecycle import (
     processing_cutoff,
     required_approver,
 )
-from platform_common.execution import LeaseIdentity
+from platform_common.execution import EFFECTIVE_EXECUTION_DEADLINE, LeaseIdentity
 from platform_common.governance_audit import AuditEventWrite, AuditOutcome, write_audit_event
 from platform_common.ingest_authority import (
     IngestAuthorityDenied,
@@ -53,6 +55,8 @@ from agent_runtime.application.execution.grant import (
 from agent_runtime.application.run_admission import OUTBOX_RUN_EVENTS_TOPIC, OutboxPublisherPort
 from agent_runtime.application.run_events import RunEventType
 from agent_runtime.auth import _scope_matches
+from agent_runtime.persistence.checkpoint_crypto import CheckpointCorruptError
+from agent_runtime.persistence.checkpoint_saver import PostgresCheckpointSaver, build_thread_id
 from agent_runtime.persistence.execution_repository import is_lease_fence_valid
 from agent_runtime.persistence.run_data_repository import RunDataRepository
 from agent_runtime.persistence.run_event_repository import RunEventRepository
@@ -69,7 +73,7 @@ from agent_runtime.tools.receipts import (
     ToolReceipt,
     ToolReceiptIdentity,
     ToolReceiptStore,
-    VerifiedBuiltinReceipt,
+    VerifiedToolReceipt,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,6 +171,8 @@ class _Config:
     outbox: OutboxPublisherPort
     stock: Mapping[tuple[UUID, UUID], bool]
     drafts: DraftProfile | None
+    saver: PostgresCheckpointSaver | None
+    enabled: Callable[[], bool]
 
 
 class ToolDispatcher:
@@ -181,12 +187,14 @@ class ToolDispatcher:
         outbox: OutboxPublisherPort | None = None,
         builtin_stock: Mapping[tuple[UUID, UUID], bool] | None = None,
         drafts: DraftProfile | None = None,
+        saver: PostgresCheckpointSaver | None = None,
+        enabled: Callable[[], bool] = lambda: True,
     ) -> None:
         if session_factory is None:
             raise ValueError("ToolDispatcher requires an async PostgreSQL session factory")
         self._sessions = session_factory
         self._config = (
-            _Config(parents, keys, receipts, outbox, dict(builtin_stock), drafts)
+            _Config(parents, keys, receipts, outbox, dict(builtin_stock), drafts, saver, enabled)
             if environment == "test"
             and parents is not None
             and keys is not None
@@ -365,6 +373,7 @@ class ToolDispatcher:
         config: _Config,
         lease: LeaseIdentity,
         scope: dict[str, UUID],
+        *, allow_waiting: bool = False,
     ) -> ExecutionGrant:
         # Prove the claim before reading a grant or looking up the registry.
         async with self._scope(scope) as session:
@@ -377,10 +386,11 @@ class ToolDispatcher:
                 FROM runtime.runs r JOIN runtime.jobs j
                   ON (j.tenant_id,j.workspace_id,j.run_id)=(r.tenant_id,r.workspace_id,r.id)
                 WHERE r.tenant_id=:tenant AND r.workspace_id=:workspace AND r.id=:run
-                  AND j.id=:job AND j.job_type='run' AND r.status='running'
+                  AND j.id=:job AND j.job_type='run'
+                  AND (r.status='running' OR (:waiting AND r.status='waiting_approval'))
                   AND r.tool_profile_revision=:profile
             """),
-                        {**scope, "job": UUID(lease.job_id), "profile": PROFILE},
+                        {**scope, "job": UUID(lease.job_id), "profile": PROFILE, "waiting": allow_waiting},
                     )
                 )
                 .mappings()
@@ -439,6 +449,7 @@ class ToolDispatcher:
         approval: UUID | None,
         *,
         trace: bool = False,
+        allow_waiting: bool = False,
     ) -> AsyncIterator[_Authorized]:
         actor = UUID(grant.user_id)
         try:
@@ -530,7 +541,7 @@ class ToolDispatcher:
                 raise ToolPolicyDeniedError("Tool run authority unavailable") from None
             now = await clock(session)
             if (
-                run["status"] != "running"
+                (run["status"] != "running" and not (allow_waiting and run["status"] == "waiting_approval"))
                 or run["initiated_by"] != actor
                 or job["id"] != UUID(lease.job_id)
                 or not self._fence(job, lease, now)
@@ -554,6 +565,8 @@ class ToolDispatcher:
                 "action": hashes["actionHash"],
                 "step": STEP_KEY,
                 "approval": approval,
+                "usage": record["usage_mode"],
+                "target_digest": hashes["targetDigest"],
                 "job": job["id"],
                 "attempt": job["attempt"],
             }
@@ -573,13 +586,13 @@ class ToolDispatcher:
             raise ToolPolicyDeniedError("Tool execution fence or cutoff changed")
 
     @staticmethod
-    async def _require_approval(tool: _Authorized) -> None:
+    async def _require_approval(tool: _Authorized, *, after_send: bool = False) -> RowMapping | None:
         values, role = tool.values, tool.role
         approval_id = values["approval"]
         if role is None:
             if approval_id is not None:
                 raise ToolApprovalRequiredError("Unexpected approval for this action")
-            return
+            return None
         if approval_id is None or tool.job["approval_attempt_base"] is None:
             raise ToolApprovalRequiredError("Current action approval required")
         try:
@@ -608,19 +621,23 @@ class ToolDispatcher:
             decision is None
             or step["status"] != "waiting"
             or approval["status"] != "approved"
-            or approval["expires_at"] <= await clock(tool.session)
+            or (not after_send and approval["expires_at"] <= await clock(tool.session))
             or approval["step_key"] != STEP_KEY
             or approval["decided_by"] == values["actor"]
-            or tool.members.get(approval["decided_by"]) != role
+            or (not after_send and tool.members.get(approval["decided_by"]) != role)
             or approval["approver_role"] != role
             or approval["policy_revision"] != str(POLICY_REVISION)
             or approval["tool_version_id"] != values["version"]
             or approval["request_hash"] != values["request"]
             or approval["action_hash"] != values["action"]
-            or approval["checkpoint_head_id"] != tool.run["active_checkpoint_id"]
-            or approval["checkpoint_revision"] != tool.run["checkpoint_revision"]
+            or (not after_send and (
+                approval["checkpoint_head_id"] != tool.run["active_checkpoint_id"]
+                or approval["checkpoint_revision"] != tool.run["checkpoint_revision"]
+            ))
             or decision["actor_id"] != approval["decided_by"]
             or decision["decided_at"] != approval["decided_at"]
+            or decision["decided_at"] != tool.run["approval_wait_ended_at"]
+            or not tool.job["approval_attempt_base"] < tool.job["attempt"] <= min(tool.job["max_attempts"], 3) + 1
             or decision["decision"] != "approved"
             or decision["expected_revision"] is None
             or approval["revision"] != decision["expected_revision"] + 1
@@ -640,6 +657,88 @@ class ToolDispatcher:
         if decision["decision_request_hash"] != decision_hash:
             raise ToolApprovalRequiredError("Current action approval required")
 
+        return approval
+
+    @asynccontextmanager
+    async def locked_continuation(
+        self, lease: LeaseIdentity, reader: ApprovalIntentReader,
+    ) -> AsyncIterator[tuple[AsyncSession, RowMapping, UUID, dict[str, Any]]]:
+        """Authorize a handoff from durable state before the state owner accepts it."""
+        config = self._config
+        if config is None or config.saver is None or lease.run_id is None or not config.enabled():
+            raise ToolPolicyDeniedError("Tool continuation disabled")
+        scope = {"tenant": UUID(lease.tenant_id), "workspace": UUID(lease.workspace_id), "run": UUID(lease.run_id)}
+        grant = await self._grant(config, lease, scope, allow_waiting=True)
+        async with self._scope(scope, UUID(grant.user_id)) as db:
+            row = (await db.execute(text("""
+                SELECT a.id,a.intent_ref,a.intent_sha256,a.request_hash
+                FROM runtime.jobs j JOIN runtime.approval_decisions d
+                  ON (d.tenant_id,d.workspace_id,d.id)=(j.tenant_id,j.workspace_id,j.resume_decision_id)
+                JOIN runtime.approval_requests a
+                  ON (a.tenant_id,a.workspace_id,a.id)=(d.tenant_id,d.workspace_id,d.approval_request_id)
+                WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace AND j.run_id=:run AND j.id=:job
+                  AND a.run_id=j.run_id AND a.status='approved' AND d.decision='approved' AND a.step_key='tool'
+            """), {**scope, "job": UUID(lease.job_id)})).mappings().one_or_none()
+        if row is None:
+            raise ToolApprovalRequiredError("Missing durable approval")
+        approved = await reader.read(
+            scope["tenant"], scope["workspace"], scope["run"], row["request_hash"],
+            row["intent_ref"], row["intent_sha256"],
+        )
+        if approved.parent() != SessionBinding(
+            grant.parent_session_id, UUID(grant.user_id), grant.issuer, grant.subject, grant.parent_rotation_version
+        ) or (str(approved.tool_version_id), str(approved.grant_id), approved.initiator_role,
+              approved.tool_digest) not in grant.tool_pins:
+            raise ToolPolicyDeniedError("Handoff authority mismatch")
+        key = "create_test_draft" if approved.target_alias == "synthetic-draft-v1" else "lookup_test_item"
+        action = {"toolKey": key, "arguments": dict(approved.arguments)}
+        async with self._authorize(
+            config, lease, scope, grant, action, row["id"], allow_waiting=True,
+        ) as tool:
+            proof = await self._require_approval(tool)
+            if (
+                proof is None or proof["intent_ref"] != row["intent_ref"]
+                or proof["intent_sha256"] != row["intent_sha256"]
+                or tool.values["action"] != approved.action_hash
+                or tool.values["request"] != approved.request_hash
+                or approved.policy_revision != POLICY_REVISION or approved.required_role != tool.role
+                or not config.enabled()
+            ):
+                raise ToolPolicyDeniedError("Handoff proof mismatch")
+            await self._check_clock(tool, lease)
+            yield tool.session, tool.run, row["id"], action
+
+    async def _read_approved_head(
+        self, config: _Config, lease: LeaseIdentity, scope: dict[str, UUID], grant: ExecutionGrant,
+        approval: UUID,
+    ) -> None:
+        if config.saver is None:
+            raise ToolApprovalRequiredError("Missing Tool checkpoint reader")
+        # The state owner has committed running. Read only the active head under the new fence.
+        saver = config.saver.bind_lease(lease)
+        head = await saver.aget_tuple({"configurable": {"thread_id": build_thread_id(
+            tenant_id=grant.tenant_id, workspace_id=grant.workspace_id, run_id=grant.run_id,
+        ), "checkpoint_ns": ""}})
+        if head is None or head.pending_writes:
+            raise CheckpointCorruptError("Missing or incomplete Tool checkpoint")
+        async with self._scope(scope, UUID(grant.user_id)) as db:
+            pinned = (await db.execute(text("""
+                SELECT a.checkpoint_head_id,a.tool_version_id,a.action_hash,a.request_hash
+                FROM runtime.approval_requests a JOIN runtime.runs r
+                  ON (r.tenant_id,r.workspace_id,r.id)=(a.tenant_id,a.workspace_id,a.run_id)
+                WHERE a.tenant_id=:tenant AND a.workspace_id=:workspace AND a.run_id=:run AND a.id=:approval
+                  AND a.status='approved' AND a.step_key='tool' AND r.status='running'
+                  AND a.checkpoint_head_id=r.active_checkpoint_id AND a.checkpoint_revision=r.checkpoint_revision
+            """), {**scope, "approval": approval})).mappings().one_or_none()
+        if pinned is None or head.checkpoint["id"] != pinned["checkpoint_head_id"] or (
+            head.checkpoint["channel_values"] != {"tool_approval": {
+                "graph_revision": PROFILE, "step_key": STEP_KEY, "run_id": grant.run_id,
+                "tool_version_id": str(pinned["tool_version_id"]), "action_hash": pinned["action_hash"],
+                "request_hash": pinned["request_hash"],
+            }}
+        ):
+            raise CheckpointCorruptError("Tool checkpoint does not bind the approved action")
+
     @staticmethod
     def _match(row: RowMapping, values: dict[str, Any]) -> None:
         fields = (
@@ -651,6 +750,7 @@ class ToolDispatcher:
             ("request_hash", "request"),
             ("action_hash", "action"),
             ("owner_job_id", "job"),
+            ("approval_request_id", "approval"),
         )
         if any(row[column] != values[field] for column, field in fields):
             raise ToolIdempotencyConflictError("Tool operation identity conflict")
@@ -787,6 +887,8 @@ class ToolDispatcher:
                     raise ValueError
             except (ValueError, UnicodeError):
                 raise ToolSchemaValidationError("Invalid tool arguments") from None
+            if approval_id is not None:
+                await self._read_approved_head(config, lease, scope, grant, approval_id)
             return await self._run(config, scope, lease, grant, copied, approval_id)
         except (
             ToolPolicyDeniedError,
@@ -836,6 +938,43 @@ class ToolDispatcher:
             raise ToolPolicyDeniedError("Missing current query permission")
         return permission
 
+    async def recover_draft(self, tenant: UUID, workspace: UUID, run: UUID) -> ToolResult | None:
+        """One due GET per maintenance tick. Rebuild authority from the ledger, never from a job payload."""
+        config = self._config
+        if config is None or config.drafts is None:
+            return None
+        scope = {"tenant": tenant, "workspace": workspace, "run": run}
+        async with self._scope(scope) as db:
+            row = (await db.execute(text(f"""
+                SELECT o.id,o.operation_key,o.request_hash,o.dispatch_token,o.reconciliation_revision,
+                       v.execution_config->>'targetDigest' AS target_digest
+                FROM runtime.tool_operations o JOIN runtime.runs r ON
+                  (r.tenant_id,r.workspace_id,r.id)=(o.tenant_id,o.workspace_id,o.run_id)
+                JOIN runtime.jobs j ON (j.tenant_id,j.workspace_id,j.id,j.run_id)=
+                  (o.tenant_id,o.workspace_id,o.owner_job_id,o.run_id)
+                JOIN catalog.tool_versions v ON (v.tenant_id,v.workspace_id,v.id)=
+                  (o.tenant_id,o.workspace_id,o.tool_version_id)
+                WHERE o.tenant_id=:tenant AND o.workspace_id=:workspace AND o.run_id=:run
+                  AND r.tool_profile_revision=:profile AND o.step_key='tool' AND o.approval_request_id IS NOT NULL
+                  AND o.status IN ('executing','unknown') AND o.reconciliation_attempts<3
+                  AND (o.status='unknown' OR j.status<>'leased' OR j.leased_until<=clock_timestamp()
+                       OR r.status IN ('cancelled','timed_out','failed'))
+                  AND (r.status IN ('cancelled','timed_out','failed') OR
+                       (r.status='running' AND ({EFFECTIVE_EXECUTION_DEADLINE})>clock_timestamp()))
+                  AND (o.reconciliation_attempts=0 OR o.last_attempt_at +
+                       make_interval(secs=>10 + power(2,o.reconciliation_attempts) + random())<=clock_timestamp())
+            """), {**scope, "profile": PROFILE})).mappings().one_or_none()
+        if row is None:
+            return None
+        query = DraftQuery(tenant, workspace, run, row["id"], config.drafts.binding.account,
+                           row["target_digest"], row["operation_key"], row["request_hash"],
+                           row["dispatch_token"], row["reconciliation_revision"])
+        try:
+            return await self.reconcile_draft(query)
+        except (ToolPolicyDeniedError, IngestAuthorityDenied, SessionAuthorityUnavailable, ApprovalConflict):
+            logger.warning("Draft needs operator reconciliation", extra={"run_id": str(run)})
+            return None
+
     async def reconcile_draft(self, query: DraftQuery) -> ToolResult:
         """Operator-only GET. Never uses a creator lease for a remote read or a second write."""
         config = self._config
@@ -852,7 +991,7 @@ class ToolDispatcher:
         }
 
         @asynccontextmanager
-        async def locked(revision: int) -> AsyncIterator[tuple[AsyncSession, RowMapping]]:
+        async def locked(revision: int) -> AsyncIterator[tuple[AsyncSession, RowMapping, datetime]]:
             fresh = await self._query_permit(config, query)
             if fresh != authority:
                 raise ToolPolicyDeniedError("Reconciliation identity changed")
@@ -896,15 +1035,20 @@ class ToolDispatcher:
                         and job["leased_until"] > now)
                 ):
                     raise ToolPolicyDeniedError("Unverified or live draft owner")
-                yield db, row
+                cutoff = min(fresh.expires_at, parent.idle_expires_at, parent.absolute_expires_at)
+                if run["status"] == "running":
+                    cutoff = min(cutoff, processing_cutoff(run))
+                    if now >= cutoff:
+                        raise ToolPolicyDeniedError("Draft query deadline reached")
+                yield db, row, cutoff
 
-        async with locked(query.revision) as (session, row):
+        async with locked(query.revision) as (session, row, _):
             if row["reconciliation_attempts"] >= 3:
                 raise ToolPolicyDeniedError("Reconciliation limit reached")
             claimed = (await session.execute(text("""
                 UPDATE runtime.tool_operations SET status='unknown',
                     reconciliation_revision=reconciliation_revision+1,
-                    reconciliation_attempts=reconciliation_attempts+1
+                    reconciliation_attempts=reconciliation_attempts+1,last_attempt_at=clock_timestamp()
                 WHERE tenant_id=:tenant AND workspace_id=:workspace AND id=:operation
                   AND dispatch_token=:token AND request_hash=:request AND status=:prior
                   AND reconciliation_revision=:revision AND reconciliation_attempts<3
@@ -917,13 +1061,22 @@ class ToolDispatcher:
                 profile.binding, profile.secrets, key=query.operation_key,
                 request_hash=query.request_hash, lookup=True,
             )
-            output = await request.send(5)
+            # DNS and TLS setup can outlast the permit. Check the persisted
+            # claim, session and operator again after preparation, before I/O.
+            async with locked(claimed) as (session, current, permit_cutoff):
+                if current["status"] != "unknown":
+                    raise ToolAmbiguousOutcomeError("Draft query ownership changed")
+                send_before = monotonic() + (permit_cutoff - await clock(session)).total_seconds()
+            remaining = send_before - monotonic()
+            if remaining <= 0:
+                raise ToolPolicyDeniedError("Draft query permission expired")
+            output = await request.send(min(5.0, remaining), send_before=send_before)
         except (DraftUnconfirmed, DraftDenied):
             return ToolResult(query.operation, "unknown", True)
         result = ToolResult(query.operation, "succeeded", True, output)
         self._validate_output({"kind": "http", "outputSchema": row["output_schema"]}, result)
         receipt = await config.receipts.stage(self._receipt_identity(args), output)
-        async with locked(claimed) as (session, current):
+        async with locked(claimed) as (session, current, _):
             if current["status"] != "unknown":
                 raise ToolAmbiguousOutcomeError("Draft state changed")
             updated = await session.execute(text("""
@@ -962,6 +1115,8 @@ class ToolDispatcher:
                 await self._require_read(tool, grant, prior)
                 operation = prior["id"]
             else:
+                if not config.enabled():
+                    raise ToolPolicyDeniedError("Tool dispatch disabled")
                 await self._require_approval(tool)
                 self._trace(6, scope)
                 if prior is not None:
@@ -1007,6 +1162,8 @@ class ToolDispatcher:
             await self._require_approval(tool)
             await lock_operation(tool.session, values)
             await self._check_clock(tool, lease)
+            if not config.enabled():
+                raise ToolPolicyDeniedError("Tool dispatch disabled")
             if not await start_operation(tool.session, values, token):
                 raise ToolIdempotencyConflictError("Tool dispatch is already claimed")
             await tool.session.execute(text("""
@@ -1016,7 +1173,7 @@ class ToolDispatcher:
             await self._event(config, tool.session, values, RunEventType.RUN_TOOL_CALL_REQUESTED)
 
         async with self._authorize(config, lease, scope, grant, intent, approval) as tool:
-            await self._require_approval(tool)
+            proof = await self._require_approval(tool)
             current = await lock_operation(tool.session, values)
             if (
                 current is None
@@ -1026,32 +1183,42 @@ class ToolDispatcher:
                 raise ToolAmbiguousOutcomeError("Tool dispatch ownership changed")
             await self._check_clock(tool, lease)
             if profile is not None:
-                assert profile.qualified_until is not None
+                if proof is None or profile.qualified_until is None:
+                    raise ToolApprovalRequiredError("Missing draft send authority")
                 cutoff = min(
                     processing_cutoff(tool.run), tool.run["authority_expires_at"],
                     tool.parent.idle_expires_at, tool.parent.absolute_expires_at,
                     tool.job["leased_until"], profile.qualified_until,
                 )
-                timeout = min(
-                    tool.spec["executionConfig"]["timeoutMs"] / 1000,
-                    (cutoff - await clock(tool.session)).total_seconds(),
-                )
+                # Account for the DB round trip and transaction release. Expiry
+                # gates the start of the POST, not its response or readback.
+                anchor = monotonic()
+                now = await clock(tool.session)
+                send_before = anchor + (min(cutoff, proof["expires_at"]) - now).total_seconds()
+                finish_before = anchor + (cutoff - now).total_seconds()
+        if not config.enabled():
+            raise ToolPolicyDeniedError("Tool dispatch disabled")
         self._trace(8, scope)
         try:
             if profile is not None:
-                if timeout <= 0:
+                timeout = min(tool.spec["executionConfig"]["timeoutMs"] / 1000, finish_before - monotonic())
+                if timeout <= 0 or monotonic() >= send_before:
                     raise DraftDenied("Operation cutoff reached")
-                output = await prepared.send(timeout)
+                output = await prepared.send(timeout, send_before=send_before)
             else:
                 output = self._lookup(config, scope)
             result = ToolResult(operation, "succeeded", False, output)
             self._validate_output(tool.spec, result)
         except (DraftDenied, DraftUnconfirmed, ToolSchemaValidationError) as exc:
+            # Classify the adapter response (including a missing ACK) before
+            # committing unknown. The independent GET has its own audit trail.
+            self._trace(9, scope)
             await self._finish(config, scope, lease, grant, intent, approval, values, token, None)
             if profile is None:
                 raise
             unresolved = ToolResult(operation, "unknown", False)
             if isinstance(exc, DraftDenied):
+                self._trace(12, scope)
                 return unresolved
             # The write transaction has committed unknown. Only independent query
             # authority can claim a GET for this exact dispatch, never another POST.
@@ -1065,8 +1232,10 @@ class ToolDispatcher:
             try:
                 recovered = await self.reconcile_draft(query)
             except (ToolPolicyDeniedError, IngestAuthorityDenied, SessionAuthorityUnavailable, ApprovalConflict):
+                self._trace(12, scope)
                 return unresolved
             if recovered.status != "succeeded":
+                self._trace(12, scope)
                 return unresolved
             # Operator evidence is not a grant to disclose the result to the caller.
             async with self._authorize(config, lease, scope, grant, intent, approval) as reader:
@@ -1078,7 +1247,9 @@ class ToolDispatcher:
                     raise ToolAmbiguousOutcomeError("Reconciled receipt changed")
                 self._match(receipt_row, values)
                 await self._require_read(reader, grant, receipt_row)
-            return await self._replay(config, scope, lease, grant, intent, approval, receipt_row, values)
+            recovered = await self._replay(config, scope, lease, grant, intent, approval, receipt_row, values)
+            self._trace(12, scope)
+            return recovered
         self._trace(9, scope)
         assert result.output is not None
         staged = await config.receipts.stage(self._receipt_identity(values), result.output)
@@ -1106,7 +1277,7 @@ class ToolDispatcher:
         staged: ToolReceipt | None,
     ) -> None:
         async with self._authorize(config, lease, scope, grant, intent, approval) as tool:
-            await self._require_approval(tool)
+            await self._require_approval(tool, after_send=True)
             await lock_operation(tool.session, values)
             await self._check_clock(tool, lease)
             if not await finish_operation(
@@ -1146,7 +1317,42 @@ class ToolDispatcher:
         receipt = await self._read_receipt(config, scope, lease, grant, intent, approval, prior, values)
         return ToolResult(operation, "succeeded", True, receipt.output)
 
-    async def verified_builtin_receipt(self, lease: LeaseIdentity) -> VerifiedBuiltinReceipt:
+    @property
+    def dispatch_enabled(self) -> bool:
+        return self._config is not None and self._config.enabled()
+
+    async def fixed_plan(
+        self, lease: LeaseIdentity, *, trace: bool = False,
+    ) -> tuple[ExecutionGrant, dict[str, Any], ApprovalIntent | None]:
+        """Resolve one server-owned action from the sole sealed Tool pin."""
+        config = self._config
+        if config is None or lease.run_id is None:
+            raise ToolPolicyDeniedError("Missing Tool profile")
+        scope = {"tenant": UUID(lease.tenant_id), "workspace": UUID(lease.workspace_id), "run": UUID(lease.run_id)}
+        grant = await self._grant(config, lease, scope)
+        version, grant_id, role, tool_digest = grant.tool_pins[0]
+        async with self._scope(scope, UUID(grant.user_id)) as db:
+            record, _ = await self._registry_record(db, grant, UUID(version))
+        draft = record["kind"] == "http"
+        action = {
+            "toolKey": record["tool_key"],
+            "arguments": {"itemCode": "DEMO-01", "quantity": 2} if draft else {"itemCode": "DEMO-01"},
+        }
+        async with self._authorize(config, lease, scope, grant, action, None, trace=trace) as tool:
+            if tool.role is None:
+                return grant, action, None
+            values = tool.values
+            return grant, action, ApprovalIntent(
+                initiator_id=UUID(grant.user_id), initiator_role=role, grant_id=UUID(grant_id),
+                tool_version_id=UUID(version), tool_digest=tool_digest, target_digest=values["target_digest"],
+                target_alias="synthetic-draft-v1" if draft else "lookup_test_item",
+                risk=tool.spec["risk"], required_role=tool.role, usage_mode=values["usage"],
+                policy_revision=POLICY_REVISION, arguments=action["arguments"], request_hash=values["request"],
+                action_hash=values["action"], parent_session_id=UUID(grant.parent_session_id),
+                parent_rotation_version=grant.parent_rotation_version, issuer=grant.issuer, subject=grant.subject,
+            )
+
+    async def verified_tool_receipt(self, lease: LeaseIdentity) -> VerifiedToolReceipt:
         """Read the fixed-plan receipt for finalization without reserving or executing."""
         config = self._config
         if config is None or lease.run_id is None:
@@ -1155,9 +1361,17 @@ class ToolDispatcher:
             "tenant": UUID(lease.tenant_id), "workspace": UUID(lease.workspace_id),
             "run": UUID(lease.run_id),
         }
-        grant = await self._grant(config, lease, scope)
-        intent = {"toolKey": BUILTIN_TARGET["builtinKey"], "arguments": {"itemCode": "DEMO-01"}}
-        async with self._authorize(config, lease, scope, grant, intent, None) as tool:
+        grant, intent, required = await self.fixed_plan(lease)
+        approval = None
+        if required is not None:
+            async with self._scope(scope, UUID(grant.user_id)) as db:
+                approval = (await db.execute(text("""
+                    SELECT approval_request_id FROM runtime.tool_operations
+                    WHERE tenant_id=:tenant AND workspace_id=:workspace AND run_id=:run
+                      AND owner_job_id=:job AND step_key='tool' AND status='succeeded'
+                """), {**scope, "job": UUID(lease.job_id)})).scalar_one_or_none()
+        async with self._authorize(config, lease, scope, grant, intent, approval) as tool:
+            proof = await self._require_approval(tool, after_send=True)
             values = tool.values
             prior = await lock_operation(tool.session, values, lock=False)
             if prior is None or prior["status"] != "succeeded":
@@ -1165,12 +1379,14 @@ class ToolDispatcher:
             self._match(prior, values)
             await self._require_read(tool, grant, prior)
         values = {**values, "operation": prior["id"]}
-        return await self._read_receipt(config, scope, lease, grant, intent, None, prior, values)
+        return await self._read_receipt(config, scope, lease, grant, intent, approval, prior, values,
+                                        parent_id=proof["checkpoint_head_id"] if proof is not None else None)
 
     async def _read_receipt(
         self, config: _Config, scope: dict[str, UUID], lease: LeaseIdentity, grant: ExecutionGrant,
         intent: dict[str, Any], approval: UUID | None, prior: RowMapping, values: dict[str, Any],
-    ) -> VerifiedBuiltinReceipt:
+        *, parent_id: str | None = None,
+    ) -> VerifiedToolReceipt:
         if prior["status"] != "succeeded" or prior["result_ref"] is None:
             raise ToolAmbiguousOutcomeError("Tool receipt is unresolved")
         pointer = ToolReceipt(prior["result_ref"], prior["result_sha256"], prior["result_size_bytes"])
@@ -1180,8 +1396,16 @@ class ToolDispatcher:
             if current != prior:
                 raise ToolAmbiguousOutcomeError("Tool receipt changed before replay")
             await self._require_read(tool, grant, prior)
+            await self._check_clock(tool, lease)
             self._validate_output(tool.spec, ToolResult(prior["id"], "succeeded", True, output))
-        return VerifiedBuiltinReceipt(
+            # Only the fenced owner publishes an effect recovered by the GET writer.
+            if prior["reconciliation_revision"] and not (await tool.session.execute(text("""
+                SELECT EXISTS(SELECT 1 FROM runtime.run_events WHERE tenant_id=:tenant
+                    AND workspace_id=:workspace AND run_id=:run AND event_type='run.tool_call_completed'
+                    AND redacted_payload->>'toolOperationId'=CAST(:operation AS text))
+            """), {**values, "operation": str(prior["id"])})).scalar_one():
+                await self._event(config, tool.session, values, RunEventType.RUN_TOOL_CALL_COMPLETED)
+        return VerifiedToolReceipt(
             prior["id"], prior["actor_id"], prior["grant_id_snapshot"], prior["tool_version_id"],
-            prior["request_hash"], pointer, output,
+            prior["request_hash"], pointer, output, approval, parent_id,
         )

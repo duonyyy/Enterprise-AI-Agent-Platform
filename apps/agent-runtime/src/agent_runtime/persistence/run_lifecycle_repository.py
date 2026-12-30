@@ -427,6 +427,14 @@ class RunLifecycleRepository:
                 code="run_state_inconsistent",
             )
 
+        if run_row["tool_profile_revision"] == "tool_action_v1":
+            await session.execute(text("""
+                UPDATE runtime.run_steps SET status=:step_status,finished_at=:now
+                WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r AND step_key='tool'
+                  AND status IN ('waiting','running')
+            """), {"t": t_uuid, "w": w_uuid, "r": r_uuid, "now": now_ts,
+                   "step_status": "failed" if target_status == "timed_out" else "skipped"})
+
         # 10. Append terminal event via RunEventRepository (allocates monotonic sequence under run lock)
         event_dto = await self._event_repo.append_run_event(
             session,
