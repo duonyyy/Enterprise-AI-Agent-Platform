@@ -128,6 +128,7 @@ jobs:
       - name: Prepare isolated storage test images
         run: |
           docker pull postgres:16-alpine
+          docker pull python:3.12-slim-bookworm
           docker pull apache/kafka:3.7.0
           docker pull qdrant/qdrant:v1.9.0
       - uses: ./.github/actions/build-minio

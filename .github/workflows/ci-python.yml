@@ -286,6 +286,7 @@ jobs:
         if: needs.changes.outputs.integration == 'true'
         run: |
           docker pull postgres:16-alpine
+          docker pull python:3.12-slim-bookworm
           docker run -d --name ci-integration-redis -p 6379:6379 redis:7-alpine
           for attempt in $(seq 1 30); do
             if docker exec ci-integration-redis redis-cli ping | grep -q PONG; then break; fi
