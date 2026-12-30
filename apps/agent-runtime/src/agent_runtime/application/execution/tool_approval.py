@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import timedelta
 from typing import Literal
@@ -41,6 +41,7 @@ from platform_common.object_contracts import RunDataError
 from platform_common.object_store import S3SigV4ObjectStore
 from platform_common.runtime_keys import RuntimeKeyResolverPort
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_runtime.application.execution.grant import ExecutionGrant
@@ -189,26 +190,46 @@ async def sweep_approval_waits(
     """Close parked jobs on the DB clock, independently of the worker claim query."""
     args = (str(tenant), str(workspace), None)
     scope = {"tenant": tenant, "workspace": workspace}
-    async with sessions(*args) as session:
-        candidates = (await session.execute(text("""
-            SELECT a.id,a.run_id,a.step_key,a.request_hash,a.intent_ref,a.intent_sha256
-            FROM runtime.approval_requests a
-            JOIN runtime.runs r ON (r.tenant_id,r.workspace_id,r.id)=(a.tenant_id,a.workspace_id,a.run_id)
-            WHERE a.tenant_id=:tenant AND a.workspace_id=:workspace AND a.tool_version_id IS NOT NULL
-              AND r.status='waiting_approval' AND r.tool_profile_revision='tool_action_v1'
-              AND a.status IN ('pending','approved')
-              AND (a.expires_at <= clock_timestamp() OR r.authority_expires_at <= clock_timestamp()
-                   OR (a.status='approved' AND r.started_at + make_interval(secs => r.active_budget_seconds)
-                         + (r.approval_wait_ended_at-r.approval_wait_started_at) <= clock_timestamp())
-                   OR :observe_parents)
-            ORDER BY a.expires_at,a.id LIMIT 50
-        """), {**scope, "observe_parents": reader is not None and parents is not None})).mappings().all()
+
+    async def candidates() -> AsyncIterator[RowMapping]:
+        # Freeze the sweep horizon. Each page releases its transaction before
+        # touching object storage or Redis. Existing rows can vanish during CAS.
+        async with sessions(*args) as db:
+            horizon = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
+        for due in (True, False):
+            if not due and (reader is None or parents is None):
+                break
+            cursor: UUID | None = None
+            while True:
+                async with sessions(*args) as db:
+                    rows = (await db.execute(text("""
+                        SELECT a.id,a.run_id,a.step_key,a.request_hash,a.intent_ref,a.intent_sha256, CAST(:due AS boolean) AS due
+                        FROM runtime.approval_requests a
+                        JOIN runtime.runs r ON (r.tenant_id,r.workspace_id,r.id)=(a.tenant_id,a.workspace_id,a.run_id)
+                        WHERE a.tenant_id=:tenant AND a.workspace_id=:workspace AND a.tool_version_id IS NOT NULL
+                          AND r.status='waiting_approval' AND r.tool_profile_revision='tool_action_v1'
+                          AND a.status IN ('pending','approved') AND a.created_at<=:horizon
+                          AND (CAST(:cursor AS uuid) IS NULL OR a.id>:cursor)
+                          AND (LEAST(a.expires_at, r.authority_expires_at,
+                               CASE WHEN a.status='approved' THEN LEAST(r.execution_deadline_at,
+                                   r.started_at + make_interval(secs => r.active_budget_seconds)
+                                   + (r.approval_wait_ended_at-r.approval_wait_started_at)) END
+                               )<=:horizon)=:due
+                        ORDER BY a.id LIMIT 50
+                    """), {**scope, "horizon": horizon, "due": due, "cursor": cursor})).mappings().all()
+                if not rows:
+                    break
+                for row in rows:
+                    yield row
+                cursor = rows[-1]["id"]
+                if len(rows) < 50:
+                    break
 
     closed = 0
-    for candidate in candidates:
+    async for candidate in candidates():
         run_scope = {**scope, "run": candidate["run_id"]}
         authority_lost = False
-        if reader is not None and parents is not None:
+        if not candidate["due"] and reader is not None and parents is not None:
             try:
                 intent = await reader.read(
                     tenant, workspace, candidate["run_id"], candidate["request_hash"],
@@ -224,7 +245,7 @@ async def sweep_approval_waits(
             async with sessions(*args) as session:
                 await lock_memberships(session, scope, [])
                 run, job = await lock_run_job(session, run_scope)
-                if run["status"] != "waiting_approval" or job["status"] != "queued":
+                if run["status"] != "waiting_approval":
                     continue
                 step = await lock_step(
                     session, run_scope, candidate["step_key"], job["approval_attempt_base"]

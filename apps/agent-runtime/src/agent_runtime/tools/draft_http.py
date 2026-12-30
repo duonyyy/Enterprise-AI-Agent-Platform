@@ -7,6 +7,7 @@ import ipaddress
 import re
 import ssl
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any
 from uuid import UUID
 
@@ -25,7 +26,9 @@ from agent_runtime.llm.errors import (
 from agent_runtime.llm.secrets import ScopedSecretResolver
 
 _KEY = re.compile("[0-9a-f]{64}")
-_DRAFT = re.compile("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+# The synthetic sink returns D- plus a UUID hex string. Short numeric IDs
+# are also part of the demo contract. Never accept an arbitrary token.
+_DRAFT = re.compile(r"D-(?:[0-9]{1,12}|[0-9a-f]{32})")
 _HOST = re.compile(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]+)*\.invalid")
 MAX_BODY = 16_384
 
@@ -100,10 +103,12 @@ async def _output(response: httpx.Response, *, expected: int) -> dict[str, Any]:
         raise DraftUnconfirmed("Malformed synthetic receipt") from None
 
 
-def _verified_draft(data: dict[str, Any]) -> dict[str, str]:
+def _verified_draft(data: dict[str, Any], *, credential: str | None = None) -> dict[str, str]:
     draft = data.get("draftId")
     if set(data) != {"draftId"} or not isinstance(draft, str) or not _DRAFT.fullmatch(draft):
         raise DraftUnconfirmed("Untrusted draft identifier")
+    if credential and credential in draft:
+        raise DraftUnconfirmed("Invalid synthetic draft identifier")
     return {"draftId": draft}
 
 
@@ -119,7 +124,7 @@ class _PreparedDraft:
     tls: ssl.SSLContext = field(repr=False)
     credential: str = field(repr=False)
 
-    async def send(self, timeout: float) -> dict[str, str]:
+    async def send(self, timeout: float, *, send_before: float | None = None) -> dict[str, str]:
         if timeout <= 0 or _validate_addresses((self.peer,)) != self.peer:
             raise DraftDenied("Invalid pin")
         host = httpx.URL(self.binding.origin).host
@@ -136,6 +141,10 @@ class _PreparedDraft:
             headers["Content-Type"] = "application/json"
             body = canonicalize_json({"itemCode": "DEMO-01", "quantity": 2})
 
+        def check_start() -> None:
+            if send_before is not None and monotonic() >= send_before:
+                raise DraftDenied("Send permission expired")
+
         checked = False
 
         async def verify_peer(event: str, info: dict[str, Any]) -> None:
@@ -145,8 +154,10 @@ class _PreparedDraft:
                 if not peer or _validate_addresses((peer[0],)) != self.peer or peer[1] != 443:
                     raise DraftDenied("Unexpected TCP destination")
                 checked = True
-            if event.endswith("send_request_headers.started") and not checked:
-                raise DraftDenied("Missing TLS peer proof")
+            if event.endswith("send_request_headers.started"):
+                check_start()
+                if not checked:
+                    raise DraftDenied("Missing TLS peer proof")
 
         try:
             async with asyncio.timeout(timeout), AsyncHTTPTransport(
@@ -157,6 +168,7 @@ class _PreparedDraft:
                     "GET" if self.lookup else "POST", address, headers=headers, content=body,
                     extensions={"sni_hostname": host, "trace": verify_peer},
                 )
+                check_start()
                 response = await transport.handle_async_request(request)
                 try:
                     data = await _output(response, expected=200 if self.lookup else 201)
@@ -172,8 +184,8 @@ class _PreparedDraft:
             output = data.pop("output", None)
             if data != proof or not isinstance(output, dict):
                 raise DraftUnconfirmed("Synthetic query proof mismatch")
-            return _verified_draft(output)
-        return _verified_draft(data)
+            return _verified_draft(output, credential=self.credential)
+        return _verified_draft(data, credential=self.credential)
 
 
 async def prepare_draft(

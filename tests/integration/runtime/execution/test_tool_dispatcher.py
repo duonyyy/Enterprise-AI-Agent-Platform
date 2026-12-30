@@ -489,7 +489,7 @@ async def test_builtin_only_activates_result_with_verified_end(gateway, bad_end)
     saver = PostgresCheckpointSaver(
         session_factory=scoped, keyring=CheckpointKeyring(os.urandom(32)),
     ).bind_lease(lease)
-    intent = await finalizer.stage_builtin(
+    intent = await finalizer.stage_tool(
         gateway=dispatcher, data=data, principal=principal, lease=lease,
     )
     if bad_end == "wrong_digest":
@@ -514,7 +514,7 @@ async def test_builtin_only_activates_result_with_verified_end(gateway, bad_end)
             await saver.aput_writes(saved, [("resume_channel", "pending")], "fixture-task")
     if bad_end is not None:
         with pytest.raises(ValueError, match="END"):
-            await finalizer.finalize_builtin(
+            await finalizer.finalize_tool(
                 gateway=dispatcher, lease=lease, state=state, principal=principal, saver=saver,
             )
         with psycopg.connect(owner_url) as db:
@@ -522,7 +522,7 @@ async def test_builtin_only_activates_result_with_verified_end(gateway, bad_end)
                 "SELECT status,output_ref FROM runtime.runs WHERE id=%s", (lease.run_id,),
             ).fetchone() == ("running", None)
         return
-    final = await finalizer.finalize_builtin(
+    final = await finalizer.finalize_tool(
         gateway=dispatcher, lease=lease, state=state, principal=principal, saver=saver,
     )
     assert final.terminal and final.disposition.value == "completed"

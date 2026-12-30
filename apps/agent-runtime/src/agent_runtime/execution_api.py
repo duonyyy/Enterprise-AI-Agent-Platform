@@ -43,6 +43,7 @@ from agent_runtime.application.execution.knowledge import RunKnowledge, knowledg
 from agent_runtime.application.execution.knowledge_compaction import KnowledgeCompaction
 from agent_runtime.application.execution.result_finalizer import ResultFinalizer
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
+from agent_runtime.application.execution.tool_run import ToolRunProfile
 from agent_runtime.application.run_data_service import RunDataService
 from agent_runtime.application.run_result_service import RunResultService
 from agent_runtime.auth import close_shared_parent_session_verifier
@@ -100,7 +101,9 @@ async def close_execution_resources() -> None:
     await close_database()
 
 
-async def reclaim_run_leases(tenant_id: str, workspace_id: str, database_url: str) -> int:
+async def reclaim_run_leases(
+    tenant_id: str, workspace_id: str, database_url: str, *, max_attempts: int = 3,
+) -> int:
     """Worker recovery facade with a connection pool owned by this invocation/event loop."""
     # Worker uses synchronous psycopg; runtime uses the pinned asyncpg driver,
     # including on Windows ProactorEventLoop where async psycopg is unsupported.
@@ -134,7 +137,7 @@ async def reclaim_run_leases(tenant_id: str, workspace_id: str, database_url: st
                 reader=reader, parents=parents,
             )
         requeued = await ExecutionStateOwner(session_factory=scoped).reclaim_expired_leases(
-            tenant_id=tenant_id, workspace_id=workspace_id
+            tenant_id=tenant_id, workspace_id=workspace_id, max_attempts=max_attempts,
         )
         return expired + requeued
     finally:
@@ -393,6 +396,7 @@ __all__ = [
     "PostgresCheckpointSaver",
     "RunAlreadyTerminalError",
     "SentinelRunExecutor",
+    "ToolRunProfile",
     "WorkerConfiguration",
     "build_execution_graph",
     "build_thread_id",

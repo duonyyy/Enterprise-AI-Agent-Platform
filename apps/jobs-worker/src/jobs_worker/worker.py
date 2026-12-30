@@ -24,6 +24,8 @@ from uuid import UUID
 
 from platform_common.execution import (
     EFFECTIVE_EXECUTION_DEADLINE,
+    TOOL_INITIAL_CANDIDATE,
+    TOOL_RESUME_CANDIDATE,
     AsyncJobExecutor,
     AsyncRunExecutor,
     ExecutionCommand,
@@ -47,6 +49,8 @@ from jobs_worker.leases import LostJobLeaseError, require_current_lease
 logger = logging.getLogger("jobs_worker")
 
 if TYPE_CHECKING:
+    from agent_runtime.execution_api import ToolRunProfile
+
     from jobs_worker.knowledge.maintenance import KnowledgeMaintenance
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -100,6 +104,7 @@ class JobRecord:
     max_attempts: int
     created_at: datetime
     lease_token: str | None = None
+    receipt_only: bool = False
 
     def to_lease_identity(self) -> LeaseIdentity:
         if not self.lease_token:
@@ -143,6 +148,8 @@ class JobWorker:
         engine: Engine | None = None,
         run_executor: RunExecutor | None = None,
         async_run_executor: AsyncRunExecutor | None = None,
+        tool_resume_only: bool = False,
+        tool_profile: ToolRunProfile | None = None,
         handlers: dict[JobType, JobHandler] | None = None,
         async_handlers: dict[JobType, AsyncJobExecutor] | None = None,
         extension_timeout_seconds: float = 900.0,
@@ -172,7 +179,17 @@ class JobWorker:
             raise ValueError("extension_timeout_seconds must be in (0, 900]")
         self.extension_timeout_seconds = extension_timeout_seconds
         self._engine = engine or create_engine(database_url, pool_pre_ping=True)
+        if tool_profile is not None:
+            if (run_executor is not None or async_run_executor is not None or tool_resume_only
+                    or (str(tool_profile.tenant_id), str(tool_profile.workspace_id)) !=
+                       (self.tenant_id, self.workspace_id)):
+                raise ValueError("Tool profile needs a dedicated worker in the same scope")
+            async_run_executor = tool_profile
+        self._tool_profile = tool_profile
         self._run_executor = run_executor
+        if tool_resume_only and (async_run_executor is None or run_executor is not None):
+            raise ValueError("Tool continuation requires a dedicated async executor")
+        self._tool_resume_only = tool_resume_only
         self._async_run_executor = async_run_executor
         self._handlers = handlers or {}
         self._async_handlers = async_handlers or {}
@@ -411,6 +428,7 @@ class JobWorker:
             max_attempts=data["max_attempts"],
             created_at=data["created_at"],
             lease_token=str(data["lease_token"]) if data.get("lease_token") else None,
+            receipt_only=bool(data.get("receipt_only", False)),
         )
 
     def lease_next_job(self) -> JobRecord | None:
@@ -448,6 +466,36 @@ class JobWorker:
             if int(active_val) >= self.workspace_concurrency_cap:
                 return None
 
+            profile = self._tool_profile
+            if profile is not None:
+                # A committed receipt needs only a fresh fence for END. This is
+                # never a claim for execution, even at the final allowed attempt.
+                recovered = connection.execute(text(f"""
+                    WITH expired AS (
+                        SELECT j.id FROM runtime.jobs j JOIN runtime.runs r ON
+                          (r.tenant_id,r.workspace_id,r.id)=(j.tenant_id,j.workspace_id,j.run_id)
+                        WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace AND j.run_id=:run
+                          AND j.job_type='run' AND j.status='leased' AND j.leased_until<=clock_timestamp()
+                          AND r.status='running' AND r.tool_profile_revision='tool_action_v1'
+                          AND r.authority_expires_at>clock_timestamp()
+                          AND ({EFFECTIVE_EXECUTION_DEADLINE})>clock_timestamp()
+                          AND EXISTS (SELECT 1 FROM runtime.tool_operations o
+                              WHERE (o.tenant_id,o.workspace_id,o.run_id,o.owner_job_id)=
+                                    (j.tenant_id,j.workspace_id,j.run_id,j.id)
+                                AND o.step_key='tool' AND o.status='succeeded' AND o.result_ref IS NOT NULL)
+                        FOR UPDATE OF j SKIP LOCKED
+                    )
+                    UPDATE runtime.jobs j SET leased_by=:worker,lease_token=:token,
+                        leased_until=clock_timestamp()+make_interval(secs=>:seconds)
+                    FROM expired WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace AND j.id=expired.id
+                    RETURNING j.*,true AS receipt_only
+                """), {"tenant": profile.tenant_id, "workspace": profile.workspace_id, "run": profile.run_id,
+                       "worker": self.worker_id, "token": UUID(lease_token), "seconds": self.lease_duration_seconds}).first()
+                if recovered is not None:
+                    return self._record(recovered)
+                if not profile.gateway.dispatch_enabled:
+                    return None
+
             # 3. Candidate job selection with SKIP LOCKED on runtime.jobs only
             result = connection.execute(
                 text(f"""
@@ -462,36 +510,52 @@ class JobWorker:
                           AND j.workspace_id = CAST(:workspace_id AS uuid)
                           AND j.status = 'queued'
                           AND j.job_type = ANY(:claimable_types)
+                          AND (CAST(:tool_run AS uuid) IS NULL OR (
+                              j.job_type='run' AND r.id=CAST(:tool_run AS uuid)
+                              AND r.execution_authority_ciphertext IS NOT NULL
+                              AND r.authority_expires_at>clock_timestamp()
+                              AND r.input_ref IS NOT DISTINCT FROM j.payload_ref
+                              AND j.attempt < LEAST(j.max_attempts, :max_attempts, 3)
+                                  + CASE WHEN j.resume_decision_id IS NULL THEN 0 ELSE 1 END
+                          ))
                           AND j.knowledge_operation_kind IS NULL
                           AND j.available_at <= clock_timestamp()
-                          AND (r.tool_profile_revision IS NULL OR (
-                              r.approval_wait_started_at IS NULL
-                              AND j.approval_attempt_base IS NULL
-                              AND j.resume_decision_id IS NULL
-                          ))
-                          AND j.attempt < CASE
-                              WHEN r.tool_profile_revision = 'tool_action_v1'
-                                  THEN LEAST(j.max_attempts, :max_attempts, 3)
-                              ELSE LEAST(j.max_attempts, :max_attempts)
-                          END
                           AND (
-                              NOT :require_authority OR j.job_type <> 'run'
-                              OR (r.execution_authority_ciphertext IS NOT NULL
-                                  AND r.authority_expires_at > clock_timestamp()
-                                  AND r.input_ref IS NOT NULL AND j.payload_ref = r.input_ref)
-                          )
-                          AND (
-                              j.run_id IS NULL
-                              OR (
-                                  r.status = 'queued'
-                                  AND (r.queue_expires_at IS NULL OR r.queue_expires_at > clock_timestamp())
+                              ((:resume_only OR CAST(:tool_run AS uuid) IS NOT NULL) AND ({TOOL_RESUME_CANDIDATE}))
+                              OR (NOT :resume_only
+                                  AND (
+                                      (CAST(:tool_run AS uuid) IS NULL AND r.tool_profile_revision IS NULL
+                                       AND NOT ({TOOL_INITIAL_CANDIDATE}))
+                                      OR (CAST(:tool_run AS uuid) IS NOT NULL AND ({TOOL_INITIAL_CANDIDATE})
+                                          AND r.approval_wait_started_at IS NULL
+                                          AND j.approval_attempt_base IS NULL
+                                          AND j.resume_decision_id IS NULL)
+                                  )
+                                  AND j.attempt < CASE
+                                      WHEN r.tool_profile_revision = 'tool_action_v1'
+                                          THEN LEAST(j.max_attempts, :max_attempts, 3)
+                                      ELSE LEAST(j.max_attempts, :max_attempts)
+                                  END
+                                  AND (
+                                      NOT :require_authority OR j.job_type <> 'run'
+                                      OR (r.execution_authority_ciphertext IS NOT NULL
+                                          AND r.authority_expires_at > clock_timestamp()
+                                          AND r.input_ref IS NOT NULL AND j.payload_ref = r.input_ref)
+                                  )
+                                  AND (
+                                      j.run_id IS NULL
+                                      OR (
+                                          r.status = 'queued'
+                                          AND (r.queue_expires_at IS NULL OR r.queue_expires_at > clock_timestamp())
+                                      )
+                                      OR (
+                                          r.status = 'running'
+                                          AND (({EFFECTIVE_EXECUTION_DEADLINE}) IS NULL OR ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp())
+                                      )
+                                  )
                               )
-                              OR (
-                                  r.status = 'running'
-                                  AND (({EFFECTIVE_EXECUTION_DEADLINE}) IS NULL OR ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp())
-                              )
                           )
-                        ORDER BY j.available_at, j.id
+                      ORDER BY j.available_at, j.id
                         FOR UPDATE OF j SKIP LOCKED
                         LIMIT 1
                     )
@@ -513,6 +577,8 @@ class JobWorker:
                     "worker_id": self.worker_id,
                     "lease_token": lease_token,
                     "lease_seconds": self.lease_duration_seconds,
+                    "resume_only": self._tool_resume_only,
+                    "tool_run": profile.run_id if profile is not None else None,
                     "max_attempts": self.max_attempts,
                     "require_authority": self.require_execution_authority,
                     "claimable_types": list(claimable),
@@ -579,6 +645,7 @@ class JobWorker:
                     self.tenant_id,
                     self.workspace_id,
                     self._engine.url.render_as_string(hide_password=False),
+                    max_attempts=self.max_attempts,
                 ),
             ).result()
         with self._engine.begin() as connection:
@@ -729,7 +796,12 @@ class JobWorker:
                 # Dedicated heartbeat loop task
                 cancel_heartbeat = asyncio.Event()
                 lease_lost = asyncio.Event()
-                execution_task = asyncio.create_task(self._async_run_executor.execute(command))
+                if job.receipt_only:
+                    if self._tool_profile is None or job.run_id != str(self._tool_profile.run_id):
+                        raise JobExecutionError("Missing Tool receipt recovery profile")
+                    execution_task = asyncio.create_task(self._tool_profile.execute(command, receipt_only=True))
+                else:
+                    execution_task = asyncio.create_task(self._async_run_executor.execute(command))
 
                 async def _heartbeat_loop() -> None:
                     while not cancel_heartbeat.is_set():
@@ -750,7 +822,6 @@ class JobWorker:
                                         "job_id": job.id,
                                         "run_id": job.run_id,
                                         "worker_id": self.worker_id,
-                                        "lease_token": job.lease_token,
                                     },
                                 )
                                 break
@@ -965,6 +1036,8 @@ class JobWorker:
         try:
             while self._running:
                 try:
+                    if self._tool_profile is not None:
+                        await self._tool_profile.recover()
                     job = await asyncio.to_thread(self.lease_next_job)
                     if job is None:
                         if await self.process_ingest_once():

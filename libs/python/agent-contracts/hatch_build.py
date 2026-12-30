@@ -49,6 +49,7 @@ class CanonicalSchemaBuildHook(BuildHookInterface):
             "tool-spec.v2.schema.json",
             "execution-grant.v2.schema.json",
             "tool-call.v1.schema.json",
+            "tool-result.v1.schema.json",
         ):
             relative = Path("agent_contracts/schemas") / filename
             canonical = (project / "../../../contracts/jsonschema" / filename).resolve()

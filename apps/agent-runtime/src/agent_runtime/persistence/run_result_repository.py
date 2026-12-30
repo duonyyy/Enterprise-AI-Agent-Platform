@@ -336,13 +336,15 @@ class RunResultRepository:
             JOIN catalog.tool_grants g ON (g.tenant_id,g.workspace_id,g.tool_id)=
                 (t.tenant_id,t.workspace_id,t.id)
             WHERE r.tenant_id=:t AND r.workspace_id=:w AND r.id=:r AND r.initiated_by=:u
-              AND a.bindings_sealed_at IS NOT NULL AND v.id=:version AND v.risk='read'
-              AND t.kind='builtin' AND t.tool_key='lookup_test_item'
+              AND a.bindings_sealed_at IS NOT NULL AND v.id=:version
+              AND ((v.risk='read' AND t.kind='builtin' AND t.tool_key='lookup_test_item'
+                    AND (b.usage_mode='allowed' OR :approved))
+                   OR (:approved AND t.kind='http' AND t.tool_key='create_test_draft' AND v.risk='write'))
               AND g.id=:grant AND g.principal_kind='role' AND g.principal_key=:role
               AND g.allowed_operation='invoke' FOR SHARE OF t,g
         """), {
             **params, "version": UUID(verified.tool_version_id), "grant": UUID(verified.grant_id),
-            "role": role,
+            "role": role, "approved": verified.approval_id is not None,
         })).scalar_one_or_none()
         if agent is None:
             raise LostLeaseError("Tool finalization grant changed")
@@ -358,24 +360,46 @@ class RunResultRepository:
             SELECT attempt FROM runtime.run_steps WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r
               AND step_key='tool' AND status='running' ORDER BY attempt DESC LIMIT 1 FOR UPDATE
         """), params)).scalar_one_or_none()
+        approval = UUID(verified.approval_id) if verified.approval_id else None
+        if (job["resume_decision_id"] is not None) != (approval is not None):
+            raise LostLeaseError("Tool handoff changed")
         await bind_checkpoint_scope(session, lease)
         checkpoint = (await session.execute(text("""
             SELECT checkpoint_id FROM runtime.graph_checkpoints WHERE tenant_id=:t
               AND workspace_id=:w AND run_id=:r AND checkpoint_id=:head AND revision=:revision
-        """), {**params, "head": verified.checkpoint_id, "revision": run["checkpoint_revision"]})).scalar_one_or_none()
+              AND parent_checkpoint_id IS NOT DISTINCT FROM CAST(:parent AS text)
+        """), {**params, "head": verified.checkpoint_id, "revision": run["checkpoint_revision"],
+               "parent": verified.parent_id})).scalar_one_or_none()
+        if approval is not None:
+            decision = (await session.execute(text("""
+                SELECT a.id FROM runtime.approval_requests a
+                JOIN runtime.approval_decisions d ON (d.tenant_id,d.workspace_id,d.approval_request_id)=
+                    (a.tenant_id,a.workspace_id,a.id)
+                WHERE a.tenant_id=:t AND a.workspace_id=:w AND a.run_id=:r AND a.id=:approval
+                  AND a.step_key='tool' AND a.status='approved' AND a.tool_version_id=:version
+                  AND a.request_hash=:request AND a.checkpoint_head_id=:parent AND a.checkpoint_revision=:rev
+                  AND d.id=:decision AND d.decision='approved' AND d.actor_id=a.decided_by
+                  AND d.actor_id<>:u AND d.expected_revision=a.revision-1 AND d.decided_at=a.decided_at
+                FOR SHARE OF a
+            """), {**params, "approval": approval, "version": UUID(verified.tool_version_id),
+                   "request": verified.request_hash, "parent": verified.parent_id,
+                   "rev": run["checkpoint_revision"] - 1, "decision": job["resume_decision_id"]})).scalar_one_or_none()
+            if decision is None:
+                raise LostLeaseError("Tool approval lineage changed")
         operation = (await session.execute(text("""
             SELECT result_ref,result_sha256,result_size_bytes FROM runtime.tool_operations
             WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r AND id=:operation
               AND step_key='tool' AND owner_job_id=:j AND owner_attempt=:step_attempt
               AND actor_id=:u AND grant_id_snapshot=:grant AND tool_version_id=:version
               AND request_hash=:request AND status='succeeded'
+              AND approval_request_id IS NOT DISTINCT FROM CAST(:approval AS uuid)
               AND NOT EXISTS (SELECT 1 FROM ops.model_reservations b
                   WHERE b.tenant_id=:t AND b.workspace_id=:w AND b.run_id=:r)
             FOR SHARE
         """), {
             **params, "operation": UUID(verified.operation_id), "grant": UUID(verified.grant_id),
             "version": UUID(verified.tool_version_id), "request": verified.request_hash,
-            "step_attempt": step_attempt,
+            "step_attempt": step_attempt, "approval": approval,
         })).one_or_none()
         if checkpoint is None or operation is None or tuple(operation) != (
             verified.receipt_ref, verified.receipt_sha256, verified.receipt_size_bytes
@@ -391,6 +415,12 @@ class RunResultRepository:
             )
         ):
             raise LostLeaseError("Tool result fence expired after lock wait")
+        if approval is not None:
+            await session.execute(text("""
+                UPDATE runtime.run_steps SET status='succeeded',finished_at=:now
+                WHERE tenant_id=:t AND workspace_id=:w AND run_id=:r AND step_key='tool'
+                  AND status='waiting' AND attempt=:base
+            """), {**params, "now": now, "base": job["approval_attempt_base"]})
         return await self._commit_result(
             session, params, run, lease, principal, verified, now, "tool", step_attempt
         )

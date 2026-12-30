@@ -12,7 +12,13 @@ from uuid import UUID
 
 from platform_common.e5_identity import EMBEDDING_MODEL
 from platform_common.event_bus import PostgresOutboxEventBus
-from platform_common.execution import EFFECTIVE_EXECUTION_DEADLINE, LeaseIdentity
+from platform_common.execution import (
+    EFFECTIVE_EXECUTION_DEADLINE,
+    RUN_ATTEMPT_LIMIT,
+    TOOL_INITIAL_CANDIDATE,
+    TOOL_RESUME_CANDIDATE,
+    LeaseIdentity,
+)
 from sqlalchemy import CursorResult, RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -150,6 +156,7 @@ class ExecutionRepository:
         max_attempts: int = 3,
         workspace_concurrency_cap: int = 2,
         require_grant: bool = False,
+        tool_resume_only: bool = False,
     ) -> ClaimedJobRecord | None:
         """Claim one due run job under workspace advisory transaction lock and workspace limit cap.
 
@@ -200,31 +207,28 @@ class ExecutionRepository:
                               AND j.status = 'queued'
                               AND j.job_type = 'run'
                               AND j.available_at <= clock_timestamp()
-                              AND (r.tool_profile_revision IS NULL OR (
-                                  r.approval_wait_started_at IS NULL
-                                  AND j.approval_attempt_base IS NULL
-                                  AND j.resume_decision_id IS NULL
-                              ))
-                              AND j.attempt < CASE
-                                  WHEN r.tool_profile_revision = 'tool_action_v1'
-                                      THEN LEAST(j.max_attempts, :max_attempts, 3)
-                                  ELSE :max_attempts
-                              END
                               AND (
-                                  (
-                                      r.status = 'queued'
-                                      AND (r.queue_expires_at IS NULL OR r.queue_expires_at > clock_timestamp())
-                                  )
-                                  OR (
-                                      r.status = 'running'
-                                      AND (({EFFECTIVE_EXECUTION_DEADLINE}) IS NULL OR ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp())
+                                  (:resume_only AND ({TOOL_RESUME_CANDIDATE}))
+                                  OR (NOT :resume_only
+                                      AND r.tool_profile_revision IS NULL AND NOT ({TOOL_INITIAL_CANDIDATE})
+                                      AND j.attempt < LEAST(j.max_attempts, :max_attempts)
+                                      AND (
+                                          (
+                                              r.status = 'queued'
+                                              AND (r.queue_expires_at IS NULL OR r.queue_expires_at > clock_timestamp())
+                                          )
+                                          OR (
+                                              r.status = 'running'
+                                              AND (({EFFECTIVE_EXECUTION_DEADLINE}) IS NULL OR ({EFFECTIVE_EXECUTION_DEADLINE}) > clock_timestamp())
+                                          )
+                                      )
+                                      AND (:require_grant = false OR (
+                                          r.execution_authority_ciphertext IS NOT NULL
+                                          AND r.authority_expires_at > clock_timestamp()
+                                      ))
                                   )
                               )
-                              AND (:require_grant = false OR (
-                                  r.execution_authority_ciphertext IS NOT NULL
-                                  AND r.authority_expires_at > clock_timestamp()
-                              ))
-                            ORDER BY j.available_at, j.id
+                          ORDER BY j.available_at, j.id
                             FOR UPDATE OF j SKIP LOCKED
                             LIMIT 1
                         )
@@ -247,6 +251,7 @@ class ExecutionRepository:
                         "worker_id": worker_id,
                         "lease_token": lt_uuid,
                         "lease_seconds": lease_duration_seconds,
+                        "resume_only": tool_resume_only,
                         "max_attempts": max_attempts,
                         "require_grant": require_grant,
                     },
@@ -878,6 +883,13 @@ class ExecutionRepository:
                 "closed_reason": closed_reason,
             },
         )
+        await session.execute(text("""
+            UPDATE runtime.run_steps SET status='failed',finished_at=clock_timestamp(),error_code=:error
+            WHERE tenant_id=:tenant AND workspace_id=:workspace AND run_id=:run
+              AND step_key='tool' AND status IN ('waiting','running')
+              AND EXISTS (SELECT 1 FROM runtime.runs WHERE tenant_id=:tenant
+                  AND workspace_id=:workspace AND id=:run AND tool_profile_revision='tool_action_v1')
+        """), {"tenant": t_uuid, "workspace": w_uuid, "run": r_uuid, "error": error_code})
         event = await self._event_repo.append_run_event(
             session,
             tenant_id=str(t_uuid),
@@ -925,8 +937,8 @@ class ExecutionRepository:
         delay_seconds: float,
         max_attempts: int = 3,
         outbox_publisher: OutboxPublisherPort | None = None,
-    ) -> bool:
-        """Schedule job retry if attempt < max_attempts; if exhausted, fail run and mark job dead."""
+    ) -> bool | None:
+        """True requeues, False closes exhausted work, None defers to receipt recovery."""
         t_uuid = UUID(tenant_id)
         w_uuid = UUID(workspace_id)
         j_uuid = UUID(job_id)
@@ -946,7 +958,7 @@ class ExecutionRepository:
             (
                 await session.execute(
                     text(
-                        "SELECT id, status, trace_id FROM runtime.runs WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id FOR UPDATE"
+                        "SELECT id, status, trace_id, tool_profile_revision FROM runtime.runs WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :run_id FOR UPDATE"
                     ),
                     {"tenant_id": t_uuid, "workspace_id": w_uuid, "run_id": r_uuid},
                 )
@@ -963,13 +975,17 @@ class ExecutionRepository:
         job_row = (
             (
                 await session.execute(
-                    text("""
-                        SELECT id, status, leased_by, lease_token, attempt, leased_until, clock_timestamp() AS now
-                        FROM runtime.jobs
-                        WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :job_id
-                        FOR UPDATE
+                    text(f"""
+                        SELECT j.id,j.status,j.leased_by,j.lease_token,j.attempt,j.leased_until,
+                               ({RUN_ATTEMPT_LIMIT}) AS attempt_limit
+                        FROM runtime.jobs j JOIN runtime.runs r ON
+                          (r.tenant_id,r.workspace_id,r.id)=(j.tenant_id,j.workspace_id,j.run_id)
+                        WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace AND j.id=:job
+                          AND j.run_id=:run AND j.job_type='run'
+                        FOR UPDATE OF j
                     """),
-                    {"tenant_id": t_uuid, "workspace_id": w_uuid, "job_id": j_uuid},
+                    {"tenant": t_uuid, "workspace": w_uuid, "job": j_uuid, "run": r_uuid,
+                     "max_attempts": max_attempts},
                 )
             )
             .mappings()
@@ -988,7 +1004,17 @@ class ExecutionRepository:
         ):
             raise LostLeaseError("Lost lease fence before retry")
 
-        if attempt >= max_attempts:
+        if run_row["tool_profile_revision"] == "tool_action_v1":
+            operation = (await session.execute(text("""
+                SELECT status FROM runtime.tool_operations
+                WHERE tenant_id=:tenant AND workspace_id=:workspace AND run_id=:run
+                  AND owner_job_id=:job AND step_key='tool' FOR UPDATE
+            """), {"tenant": t_uuid, "workspace": w_uuid, "run": r_uuid, "job": j_uuid})).scalar_one_or_none()
+            if operation is not None and operation != "reserved":
+                # Never turn a dispatched write or a durable receipt into a retry.
+                return None
+
+        if attempt >= job_row["attempt_limit"]:
             event = await self.fail_execution(
                 session,
                 tenant_id=tenant_id,
@@ -1015,7 +1041,7 @@ class ExecutionRepository:
             return False
 
         # Return to queue with exponential delay
-        await session.execute(
+        updated = await session.execute(
             text("""
                 UPDATE runtime.jobs
                 SET status = 'queued',
@@ -1024,14 +1050,18 @@ class ExecutionRepository:
                     leased_until = NULL,
                     available_at = clock_timestamp() + make_interval(secs => :delay)
                 WHERE tenant_id = :tenant_id AND workspace_id = :workspace_id AND id = :job_id
+                  AND leased_until>clock_timestamp() AND lease_token=:token AND attempt=:attempt
+                RETURNING id
             """),
             {
                 "tenant_id": t_uuid,
                 "workspace_id": w_uuid,
                 "job_id": j_uuid,
-                "delay": max(0.1, delay_seconds),
+                "token": lt_uuid, "attempt": attempt, "delay": max(0.1, delay_seconds),
             },
         )
+        if updated.scalar_one_or_none() is None:
+            raise LostLeaseError("Lease expired while scheduling retry")
         return True
 
     async def reclaim_expired_leases(
@@ -1049,10 +1079,20 @@ class ExecutionRepository:
         candidates = (
             (
                 await session.execute(
-                    text("""
-            SELECT id,run_id FROM runtime.jobs WHERE tenant_id=:tenant AND workspace_id=:workspace
-              AND job_type='run' AND status='leased' AND leased_until<=clock_timestamp()
-            ORDER BY run_id,id LIMIT 100
+                    text(f"""
+            SELECT j.id,j.run_id FROM runtime.jobs j
+            JOIN runtime.runs r ON (r.tenant_id,r.workspace_id,r.id)=(j.tenant_id,j.workspace_id,j.run_id)
+            WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace
+              AND j.job_type='run' AND j.status='leased' AND j.leased_until<=clock_timestamp()
+              AND NOT (r.status='running' AND r.tool_profile_revision IS NOT DISTINCT FROM 'tool_action_v1'
+                AND ({EFFECTIVE_EXECUTION_DEADLINE})>clock_timestamp() AND EXISTS (
+                    SELECT 1 FROM runtime.tool_operations o
+                    WHERE (o.tenant_id,o.workspace_id,o.run_id,o.owner_job_id)=
+                          (j.tenant_id,j.workspace_id,j.run_id,j.id) AND o.step_key='tool'
+                      AND (o.status='succeeded' OR (o.status IN ('executing','unknown')
+                           AND (o.reconciliation_attempts<3 OR o.last_attempt_at>clock_timestamp()-interval '10 seconds')))
+                ))
+            ORDER BY j.run_id,j.id LIMIT 100
         """),
                     params,
                 )
@@ -1072,8 +1112,8 @@ class ExecutionRepository:
             run = (
                 (
                     await session.execute(
-                        text("""
-                SELECT status,trace_id FROM runtime.runs WHERE tenant_id=:tenant AND workspace_id=:workspace
+                        text(f"""
+                SELECT status,trace_id,tool_profile_revision,({EFFECTIVE_EXECUTION_DEADLINE}) AS cutoff FROM runtime.runs WHERE tenant_id=:tenant AND workspace_id=:workspace
                   AND id=:run FOR UPDATE
             """),
                         current,
@@ -1085,11 +1125,14 @@ class ExecutionRepository:
             job = (
                 (
                     await session.execute(
-                        text("""
-                SELECT status,attempt,max_attempts,leased_until FROM runtime.jobs WHERE tenant_id=:tenant
-                  AND workspace_id=:workspace AND id=:job FOR UPDATE SKIP LOCKED
+                        text(f"""
+                SELECT j.status,j.attempt,j.leased_until,({RUN_ATTEMPT_LIMIT}) AS attempt_limit
+                FROM runtime.jobs j JOIN runtime.runs r ON
+                  (r.tenant_id,r.workspace_id,r.id)=(j.tenant_id,j.workspace_id,j.run_id)
+                WHERE j.tenant_id=:tenant AND j.workspace_id=:workspace AND j.id=:job AND j.run_id=:run
+                FOR UPDATE OF j SKIP LOCKED
             """),
-                        current,
+                        {**current, "max_attempts": max_attempts},
                     )
                 )
                 .mappings()
@@ -1151,14 +1194,53 @@ class ExecutionRepository:
                             attempt_id=a["attempt_id"],
                             dispatch_token=a["dispatch_token"],
                         )
-            exhausted = int(job["attempt"]) >= min(int(job["max_attempts"]), max_attempts)
-            close = terminal or ambiguous or exhausted
-            reason = "outcome_unknown" if ambiguous else "attempts_exhausted"
+            cap = job["attempt_limit"]
+            tool_unknown = False
+            if run["tool_profile_revision"] == "tool_action_v1":
+                if run["status"] == "running" and now >= run["cutoff"]:
+                    from agent_runtime.persistence.run_lifecycle_repository import (
+                        RunLifecycleRepository,
+                    )
+
+                    await RunLifecycleRepository().cancel_or_expire_run(
+                        session, tenant_id=tenant_id, workspace_id=workspace_id,
+                        run_id=str(candidate["run_id"]), actor_subject="system:run-recovery",
+                        is_system_maintenance=True,
+                    )
+                    count += 1
+                    continue
+                operation = (await session.execute(text("""
+                    SELECT status,reconciliation_attempts,last_attempt_at FROM runtime.tool_operations
+                    WHERE tenant_id=:tenant AND workspace_id=:workspace AND run_id=:run
+                      AND owner_job_id=:job AND step_key='tool' FOR UPDATE
+                """), current)).mappings().one_or_none()
+                if not terminal and operation is not None and operation["status"] == "succeeded":
+                    # The receipt-only owner rotates the fence without granting another dispatch attempt.
+                    continue
+                if operation is not None and operation["status"] in ("executing", "unknown"):
+                    # A stale owner cannot claim a new dispatch or mint query authority.
+                    # Leave the existing fence expired until the independent GET writer
+                    # resolves it or consumes its durable allowance.
+                    if not terminal and (operation["reconciliation_attempts"] < 3 or
+                            (now - operation["last_attempt_at"]).total_seconds() < 10):
+                        continue
+                    tool_unknown = True
+            exhausted = int(job["attempt"]) >= cap
+            close = terminal or ambiguous or exhausted or tool_unknown
+            reason = "outcome_unknown" if ambiguous or tool_unknown else "attempts_exhausted"
             if close:
                 if not terminal:
                     if outbox_publisher is None:
                         raise RuntimeError("Recovery closure requires transactional outbox owner")
                     error = "model_outcome_unknown" if ambiguous else "attempts_exhausted"
+                    if tool_unknown:
+                        error = "execution_backend_unavailable"
+                    if run["tool_profile_revision"] == "tool_action_v1":
+                        await session.execute(text("""
+                            UPDATE runtime.run_steps SET status='failed',finished_at=clock_timestamp(),error_code=:error
+                            WHERE tenant_id=:tenant AND workspace_id=:workspace AND run_id=:run
+                              AND step_key='tool' AND status IN ('waiting','running')
+                        """), {**current, "error": error})
                     await session.execute(
                         text("""
                         UPDATE runtime.runs SET status='failed',error_code=:error,finished_at=clock_timestamp()
