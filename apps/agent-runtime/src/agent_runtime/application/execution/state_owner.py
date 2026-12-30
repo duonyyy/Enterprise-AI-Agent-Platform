@@ -33,7 +33,7 @@ from agent_runtime.application.execution.grant import (
     verify_tool_pins,
 )
 from agent_runtime.application.run_admission import OUTBOX_RUN_EVENTS_TOPIC, OutboxPublisherPort
-from agent_runtime.application.run_result import VerifiedFinalization
+from agent_runtime.application.run_result import VerifiedFinalization, VerifiedToolFinalization
 from agent_runtime.auth import (
     ParentSessionVerifierProtocol,
     RuntimePrincipal,
@@ -561,9 +561,11 @@ class ExecutionStateOwner:
         *,
         lease: LeaseIdentity,
         principal: RuntimePrincipal,
-        verified: VerifiedFinalization,
+        verified: VerifiedFinalization | VerifiedToolFinalization,
     ) -> ExecutionDisposition:
         """The sole production success writer; END alone never grants success."""
+        if isinstance(verified, VerifiedToolFinalization) and self._settings.environment != "test":
+            raise LostLeaseError("Tool result finalization profile is disabled")
         if (principal.tenant_id, principal.workspace_id) != (lease.tenant_id, lease.workspace_id):
             raise LostLeaseError("Result principal scope mismatch")
         await self.revalidate_authority(principal)
@@ -637,7 +639,7 @@ class ExecutionStateOwner:
         *,
         lease: LeaseIdentity,
         principal: RuntimePrincipal,
-        verified: VerifiedFinalization,
+        verified: VerifiedFinalization | VerifiedToolFinalization,
     ) -> bool:
         """Read exact committed success within its own budget, without execution or writes."""
         async with (

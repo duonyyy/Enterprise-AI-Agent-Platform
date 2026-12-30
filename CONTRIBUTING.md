@@ -55,9 +55,10 @@ trong `scripts/select_ci_tests.py`, gồm cả thư mục con. Kiểm thử th�
 local và hộp thoại Studio nằm trong `scripts/acceptance/`. Browser driver được integration test
 gọi bằng subprocess vẫn nằm trong `tests/e2e/`.
 
-Trước `uv run pytest tests/integration/`, build image S3 cho dev/CI bằng lệnh sau.
+Trước `uv run pytest tests/integration/`, tải image Python cho HTTPS sink và build image S3 cho dev/CI.
 
 ```sh
+docker pull python:3.12-slim-bookworm
 docker build -t enterprise-agent-platform-minio:silo-20261226 infra/minio
 ```
 

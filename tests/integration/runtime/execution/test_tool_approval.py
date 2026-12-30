@@ -73,7 +73,7 @@ def approval_backends():
         yield storage, sessions
 
 
-def _seed(owner, redis_url, *, elapsed_seconds=1):
+def _seed(owner, redis_url, *, elapsed_seconds=1, execution_key=None):
     fx = _seed_admission_fixture(owner, redis_url)
     tenant, workspace, initiator = (UUID(fx[k]) for k in ("t_a", "w_a1", "dev_a"))
     run, job, lease, tool, version, connection, grant_id, agent, session = (uuid4() for _ in range(9))
@@ -94,11 +94,12 @@ def _seed(owner, redis_url, *, elapsed_seconds=1):
         issuer="https://issuer.invalid", subject="fixture-creator", user_id=str(initiator),
         tenant_id=str(tenant), workspace_id=str(workspace), run_id=str(run),
         parent_session_id=str(session), parent_rotation_version=1,
-        original_scopes=("run:start", "tool:invoke"), granted_at=now.isoformat(),
+        original_scopes=("run:start", "tool:invoke") + (("run:read",) if execution_key is not None else ()),
+        granted_at=now.isoformat(),
         authority_expires_at=(now + timedelta(hours=2)).isoformat(),
         tool_pins=((str(version), str(grant_id), "developer", hashes["toolDigest"]),),
     )
-    ciphertext, key_id, expires = encrypt_execution_grant(grant, os.urandom(32))
+    ciphertext, key_id, expires = encrypt_execution_grant(grant, execution_key or os.urandom(32))
     with psycopg.connect(owner) as db:
         db.execute("""
             INSERT INTO integration.connections (tenant_id,workspace_id,id,name,kind,config)
@@ -169,6 +170,29 @@ def _seed(owner, redis_url, *, elapsed_seconds=1):
         issuer=grant.issuer, subject=grant.subject,
     )
     return fx, lease, run, job, grant, intent
+
+
+def _intent_store(storage, tmp_path, tenant, workspace, run, intent):
+    policy = tmp_path / "read-approval.json"
+    policy.write_text(json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow", "Action": ["s3:GetObjectVersion"],
+            "Resource": [
+                f"arn:aws:s3:::{TEST_BUCKET}/approval-intents/v1/{tenant}/{workspace}/{run}/{intent.request_hash}"
+            ],
+        }],
+    }), encoding="utf-8")
+    cid = storage["container_id"]
+    name, secret = "read" + uuid4().hex[:18], secrets.token_hex(24)
+    remote_policy = f"/tmp/{name}.json"
+    docker("cp", str(policy), f"{cid}:{remote_policy}")
+    docker("exec", cid, "mc", "admin", "user", "add", "fixture", name, secret)
+    docker("exec", cid, "mc", "admin", "policy", "create", "fixture", name, remote_policy)
+    docker("exec", cid, "mc", "admin", "policy", "attach", "fixture", name, "--user", name)
+    return S3SigV4ObjectStore(
+        endpoint=storage["url"], access_key=name, secret_key=secret, bucket=TEST_BUCKET
+    ), name, secret
 
 
 @pytest.mark.parametrize("risk,usage,role", [
@@ -348,26 +372,7 @@ async def test_park_preview_decide_or_expire(migrated_database, approval_backend
         )
         assert _run_state(owner, run) == ("waiting_approval", "queued", 3, 3, None, True, 0, 1, 1)
 
-        policy = tmp_path / "read-approval.json"
-        policy.write_text(json.dumps({
-            "Version": "2012-10-17",
-            "Statement": [{
-                "Effect": "Allow", "Action": ["s3:GetObjectVersion"],
-                "Resource": [
-                    f"arn:aws:s3:::{TEST_BUCKET}/approval-intents/v1/{tenant}/{workspace}/{run}/{intent.request_hash}"
-                ],
-            }],
-        }), encoding="utf-8")
-        cid = storage["container_id"]
-        name, secret = "read" + uuid4().hex[:18], secrets.token_hex(24)
-        remote_policy = f"/tmp/{name}.json"
-        docker("cp", str(policy), f"{cid}:{remote_policy}")
-        docker("exec", cid, "mc", "admin", "user", "add", "fixture", name, secret)
-        docker("exec", cid, "mc", "admin", "policy", "create", "fixture", name, remote_policy)
-        docker("exec", cid, "mc", "admin", "policy", "attach", "fixture", name, "--user", name)
-        read_store = S3SigV4ObjectStore(
-            endpoint=storage["url"], access_key=name, secret_key=secret, bucket=TEST_BUCKET
-        )
+        read_store, name, secret = _intent_store(storage, tmp_path, tenant, workspace, run, intent)
         reader = ApprovalIntentReader(read_store, reader_keys, "control-api")
         app = FastAPI()
         app.include_router(router.router)

@@ -478,7 +478,7 @@ def test_upgrade_from_0026_snapshot(isolated_database, postgres_cluster, tmp_pat
     with temporary_database(postgres_cluster, "tool_upgrade") as db_name:
         restore_database(postgres_cluster, backup, db_name)
         url = database_url(postgres_cluster, db_name)
-        assert run_migrations(url) == (["0027", "0028", "0029"] if head == 26 else ["0028", "0029"])
+        assert run_migrations(url) == (["0027", "0028", "0029", "0030"] if head == 26 else ["0028", "0029", "0030"])
         assert run_migrations(url) == []
         with psycopg.connect(database_url(postgres_cluster, db_name, app=True)) as db:
             db.execute(

@@ -1,19 +1,28 @@
 """Verify durable END intent and receipts before the state owner's terminal transaction."""
 
+from typing import Any
 from uuid import UUID
 
 from agent_contracts.document_qa import KnowledgeContext
-from platform_common.execution import ExecutionCommand, ExecutionDisposition
+from platform_common.approval_lifecycle import PROFILE
+from platform_common.execution import ExecutionCommand, ExecutionDisposition, LeaseIdentity
 from sqlalchemy import text
 
 from agent_runtime.application.execution.knowledge import evidence_provenance
 from agent_runtime.application.execution.state_owner import ExecutionStateOwner
-from agent_runtime.application.run_result import ResultPointer, VerifiedFinalization
+from agent_runtime.application.run_data_service import RunDataService
+from agent_runtime.application.run_result import (
+    ResultPointer,
+    VerifiedFinalization,
+    VerifiedToolFinalization,
+)
 from agent_runtime.application.run_result_service import RunResultService
 from agent_runtime.auth import RuntimePrincipal
 from agent_runtime.engines.langgraph.state import AgentRunState, build_model_request_id
 from agent_runtime.llm.response_receipt import ReceiptIdentity, ResponseReceiptPort, StagedReceipt
 from agent_runtime.persistence.checkpoint_saver import PostgresCheckpointSaver, build_thread_id
+from agent_runtime.tools import ToolDispatcher
+from agent_runtime.tools.receipts import VerifiedBuiltinReceipt
 
 
 class ResultFinalizer:
@@ -167,5 +176,96 @@ class ResultFinalizer:
                 state["model_config_id"],
                 state["requested_provider"],
                 state["requested_model"],
+            ),
+        )
+
+    @staticmethod
+    def _builtin_output(receipt: VerifiedBuiltinReceipt) -> dict[str, str]:
+        return {"text": "DEMO-01 còn hàng." if receipt.output["available"] else "DEMO-01 hết hàng."}
+
+    @staticmethod
+    def _builtin_provenance(receipt: VerifiedBuiltinReceipt) -> dict[str, str]:
+        return {
+            "kind": "tool", "operationId": str(receipt.operation_id),
+            "toolVersionId": str(receipt.tool_version_id),
+        }
+
+    @staticmethod
+    def _check_builtin_actor(
+        principal: RuntimePrincipal, lease: LeaseIdentity, receipt: VerifiedBuiltinReceipt,
+    ) -> None:
+        if (
+            (principal.tenant_id, principal.workspace_id) != (lease.tenant_id, lease.workspace_id)
+            or principal.user_id != str(receipt.actor_id)
+        ):
+            raise ValueError("Tool result creator scope mismatch")
+
+    async def stage_builtin(
+        self, *, gateway: ToolDispatcher, data: RunDataService, principal: RuntimePrincipal,
+        lease: LeaseIdentity,
+    ) -> dict[str, object]:
+        receipt = await gateway.verified_builtin_receipt(lease)
+        self._check_builtin_actor(principal, lease, receipt)
+        staged = await data.stage_run_result(
+            tenant_id=lease.tenant_id, workspace_id=lease.workspace_id, run_id=str(lease.run_id),
+            initiated_by=principal.user_id, attempt=lease.attempt, outcome="answer",
+            output=self._builtin_output(receipt), provenance=self._builtin_provenance(receipt),
+        )
+        return {
+            "success": True, "outcome": "answer", "operationId": str(receipt.operation_id),
+            "receiptSha256": receipt.pointer.sha256, "output_ref": staged.receipt.ref,
+            "output_sha256": staged.receipt.sha256, "output_size_bytes": staged.receipt.size_bytes,
+        }
+
+    async def finalize_builtin(
+        self, *, gateway: ToolDispatcher, lease: LeaseIdentity, state: dict[str, Any],
+        principal: RuntimePrincipal, saver: PostgresCheckpointSaver,
+    ) -> ExecutionDisposition:
+        """Activate only a durable END matching the protected builtin receipt and manifest."""
+        if lease.run_id is None:
+            raise ValueError("Tool run lease required")
+        fields = ("tenant_id", "workspace_id", "run_id", "job_id", "graph_revision", "status")
+        expected = (lease.tenant_id, lease.workspace_id, lease.run_id, lease.job_id, PROFILE, "completed")
+        if tuple(state.get(field) for field in fields) != expected:
+            raise ValueError("Tool END scope mismatch")
+        head = await saver.aget_tuple({"configurable": {"thread_id": build_thread_id(
+            tenant_id=lease.tenant_id, workspace_id=lease.workspace_id, run_id=lease.run_id,
+        )}})
+        if head is None or head.pending_writes:
+            raise ValueError("Durable Tool END unavailable")
+        values = head.checkpoint["channel_values"]
+        intent = state.get("finalization_intent")
+        if (
+            tuple(values.get(field) for field in fields) != expected or values.get("__next__")
+            or values.get("generation_output") is not None
+            or not isinstance(intent, dict) or values.get("finalization_intent") != intent
+            or intent.get("success") is not True or intent.get("outcome") != "answer"
+        ):
+            raise ValueError("Durable Tool END does not match")
+        receipt = await gateway.verified_builtin_receipt(lease)
+        self._check_builtin_actor(principal, lease, receipt)
+        if (intent.get("operationId"), intent.get("receiptSha256")) != (
+            str(receipt.operation_id), receipt.pointer.sha256,
+        ):
+            raise ValueError("Tool END receipt differs")
+        pointer = ResultPointer(intent["output_ref"], intent["output_sha256"], intent["output_size_bytes"])
+        manifest = await self.results.read_manifest(
+            pointer, tenant=lease.tenant_id, workspace=lease.workspace_id, run=lease.run_id,
+            creator=principal.user_id,
+        )
+        if (
+            manifest["schemaVersion"] != "1.0" or manifest["outcome"] != "answer"
+            or manifest["output"] != self._builtin_output(receipt)
+            or manifest["provenance"] != self._builtin_provenance(receipt)
+        ):
+            raise ValueError("Tool END manifest differs")
+        return await self.owner.finalize_result(
+            lease=lease, principal=principal,
+            verified=VerifiedToolFinalization(
+                output=pointer, checkpoint_id=head.checkpoint["id"],
+                operation_id=str(receipt.operation_id), receipt_sha256=receipt.pointer.sha256,
+                receipt_ref=receipt.pointer.ref, receipt_size_bytes=receipt.pointer.size_bytes,
+                grant_id=str(receipt.grant_id), tool_version_id=str(receipt.tool_version_id),
+                request_hash=receipt.request_hash,
             ),
         )
